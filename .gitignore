@@ -21,3 +21,6 @@ keystore.properties
 
 # Local tools
 graphify-out/
+/app/release/
+/app/debug/
+/extras/

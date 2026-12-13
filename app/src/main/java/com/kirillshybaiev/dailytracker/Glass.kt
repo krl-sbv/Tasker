@@ -947,7 +947,7 @@ fun Modifier.glass(
     return this.onGloballyPositioned { spot.coords = it; spot.at = it.positionOnScreen() }.drawBehind {
         spot.at
         if (!visible() || !gate.open) return@drawBehind
-        val over = overhang.toPx()
+        val over = overhang.roundToPx().toFloat()
         val at = shift() - Offset(over, 0f)
         spot.at
         val me = spot.coords
