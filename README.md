@@ -3,19 +3,15 @@
 A calm, minimal task, habit and calendar app for Android, built with Kotlin and Jetpack Compose.
 
 <p>
-  <img src="screenshots/today.png" width="260" alt="Today screen">
-  <img src="screenshots/schedule.png" width="260" alt="Schedule view">
-  <img src="screenshots/task-editor.png" width="260" alt="Task editor">
+  <img src="screenshots/today.png" width="200" alt="Today screen, light theme">
+  <img src="screenshots/task-editor.png" width="200" alt="Task editor, light theme">
+  <img src="screenshots/month.png" width="200" alt="Month view, light theme">
 </p>
 <p>
-  <img src="screenshots/month.png" width="260" alt="Month view">
-  <img src="screenshots/week.png" width="260" alt="Week view">
-  <img src="screenshots/insights.png" width="260" alt="Insights">
-</p>
-<p>
-  <img src="screenshots/today-dark.png" width="260" alt="Today screen in dark theme">
-  <img src="screenshots/menu.png" width="260" alt="Side menu">
-  <img src="screenshots/settings.png" width="260" alt="Settings">
+  <img src="screenshots/schedule.png" width="200" alt="Schedule view, black theme">
+  <img src="screenshots/three-days.png" width="200" alt="3-day view, black theme">
+  <img src="screenshots/insights.png" width="200" alt="Insights, black theme">
+  <img src="screenshots/menu.png" width="200" alt="Side menu, dark theme">
 </p>
 
 ## Features
