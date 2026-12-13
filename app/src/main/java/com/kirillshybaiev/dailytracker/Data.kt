@@ -75,8 +75,82 @@ data class Task(
     val unit: Int = 0,
     val location: String = "",
     val alerts: List<Int> = emptyList(),
-    val deadline: LocalDate? = null
+    val deadline: LocalDate? = null,
+    val calendar: String = CAL_MAIN
 )
+
+const val CAL_MAIN = ""
+const val CAL_BIRTHDAYS = "birthdays"
+
+data class CalendarInfo(val id: String, val name: String = "", val color: Int? = null, val visible: Boolean = true) {
+    val builtIn: Boolean get() = id == CAL_MAIN || id == CAL_BIRTHDAYS
+}
+
+val BUILT_IN_CALENDARS = listOf(CalendarInfo(CAL_MAIN), CalendarInfo(CAL_BIRTHDAYS, color = 0xFFFF7EB6.toInt()))
+
+fun withBuiltIns(list: List<CalendarInfo>): List<CalendarInfo> =
+    BUILT_IN_CALENDARS.map { b -> list.find { it.id == b.id } ?: b } + list.filter { !it.builtIn }.distinctBy { it.id }
+
+data class Glass(
+    val on: Boolean = true,
+    val angle: Int = 315,
+    val light: Int = 72,
+    val refraction: Int = 75,
+    val depth: Int = 50,
+    val dispersion: Int = 10,
+    val frost: Int = 20,
+    val splay: Int = 25,
+    val tint: Int = 18,
+    val clear: Int = 40,
+    val ambient: Int = 45,
+    val tilt: Boolean = true,
+    val style: Int = BACKDROP_OFF,
+    val styleBlack: Int = BACKDROP_OFF
+) {
+    val osName: String get() = if (!on) GLASS_OFF else GLASS_LOOKS.firstOrNull { it.second.sameLook(this) }?.first ?: GLASS_CUSTOM
+
+    fun sameLook(o: Glass): Boolean = o.withLook(this) == o
+    fun withLook(o: Glass): Glass = copy(
+        angle = o.angle, light = o.light, refraction = o.refraction, depth = o.depth, dispersion = o.dispersion,
+        frost = o.frost, splay = o.splay, tint = o.tint, clear = o.clear
+    )
+
+    fun withOs(name: String): Glass {
+        val look = GLASS_LOOKS.firstOrNull { it.first == name }?.second ?: return copy(on = false)
+        val d = Glass()
+        return withLook(look).copy(on = true, ambient = d.ambient, style = d.style, styleBlack = d.styleBlack)
+    }
+}
+
+const val BACKDROP_OFF = 0
+const val BACKDROP_SOFT = 1
+const val BACKDROP_AURORA = 2
+
+const val GLASS_OFF = "Off"
+const val GLASS_CUSTOM = "Custom"
+
+val GLASS_LOOKS = listOf(
+    "ColorOS" to Glass(light = 60, refraction = 8, depth = 18, dispersion = 0, frost = 55, splay = 55, tint = 30, clear = 30),
+    "iOS" to Glass(),
+    "HyperOS" to Glass(light = 62, refraction = 25, depth = 30, dispersion = 2, frost = 72, splay = 68, tint = 26, clear = 40),
+    "One UI" to Glass(light = 22, refraction = 2, depth = 8, dispersion = 0, frost = 80, splay = 80, tint = 44, clear = 28),
+    "OriginOS" to Glass(light = 75, refraction = 50, depth = 45, dispersion = 6, frost = 30, splay = 55, tint = 20, clear = 55),
+    "HarmonyOS" to Glass(light = 70, refraction = 15, depth = 20, dispersion = 0, frost = 55, splay = 65, tint = 20, clear = 45),
+    "Windows" to Glass(light = 10, refraction = 0, depth = 0, dispersion = 0, frost = 92, splay = 15, tint = 75, clear = 15)
+)
+
+private val OLD_LOOKS = listOf(
+    "ColorOS" to Glass(light = 52, refraction = 14, depth = 24, dispersion = 0, frost = 48, splay = 72, tint = 26, clear = 25),
+    "iOS" to Glass(light = 70, refraction = 75, depth = 60, dispersion = 40, frost = 5, splay = 35, tint = 12, clear = 50),
+    "HyperOS" to Glass(light = 58, refraction = 30, depth = 34, dispersion = 6, frost = 62, splay = 60, tint = 20, clear = 45),
+    "One UI" to Glass(light = 38, refraction = 10, depth = 18, dispersion = 0, frost = 70, splay = 80, tint = 38, clear = 35),
+    "OriginOS" to Glass(light = 75, refraction = 52, depth = 48, dispersion = 18, frost = 22, splay = 55, tint = 16, clear = 55),
+    "HarmonyOS" to Glass(light = 88, refraction = 40, depth = 40, dispersion = 10, frost = 34, splay = 45, tint = 14, clear = 50),
+    "Windows" to Glass(light = 25, refraction = 0, depth = 8, dispersion = 0, frost = 85, splay = 90, tint = 55, clear = 25)
+)
+
+private const val GLASS_VERSION = 4
+private const val GLASS_PRESETS_VERSION = 3
 
 data class DoneRecord(val taskId: String, val title: String, val date: LocalDate, val repeating: Boolean)
 
@@ -93,7 +167,6 @@ data class AppState(
     val language: String = "",
     val onboarded: Boolean = false,
     val tipsDone: Boolean = false,
-    val blurMode: Int = 1,
     val showHolidays: Boolean = true,
     val nudgeOn: Boolean = true,
     val reviewOn: Boolean = true,
@@ -102,11 +175,18 @@ data class AppState(
     val seenInsightsSwipe: Boolean = false,
     val pfpVersion: Long = 0L,
     val calView: Int = 30,
-    val accent: Int = 0
+    val accent: Int = 0,
+    val calendars: List<CalendarInfo> = BUILT_IN_CALENDARS,
+    val glass: Glass = Glass()
 ) {
     private val doneKeys: Set<String> by lazy { history.map { "${it.taskId}|${it.date}" }.toSet() }
     fun isDone(task: Task, date: LocalDate) = "${task.id}|$date" in doneKeys
     fun isSkipped(task: Task, date: LocalDate) = "${task.id}|$date" in skips
+
+    private val calendarById: Map<String, CalendarInfo> by lazy { calendars.associateBy { it.id } }
+    val shownTasks: List<Task> by lazy { tasks.filter { calendarOf(it).visible } }
+    fun calendarOf(t: Task): CalendarInfo = calendarById[t.calendar] ?: calendarById[CAL_MAIN] ?: BUILT_IN_CALENDARS.first()
+    fun colorOf(t: Task): Int? = t.color ?: calendarOf(t).color
 
     fun holidayCountry(): String =
         if (country == "AUTO") Lang.deviceLocale.country.uppercase() else country
@@ -190,27 +270,39 @@ fun Task.nextOccurrence(from: LocalDate): LocalDate? {
     return null
 }
 
+fun Task.nextOccurrences(from: LocalDate, count: Int): List<LocalDate> {
+    val out = mutableListOf<LocalDate>()
+    var next = nextOccurrence(from)
+    while (next != null && out.size < count) {
+        out += next
+        next = nextOccurrence(next.plusDays(1))
+    }
+    return out
+}
+
+fun Task.movedTo(to: LocalDate): Task = copy(date = to, deadline = deadline?.takeIf { it.isAfter(to) })
+
 fun AppState.tasksOn(d: LocalDate, includeSkipped: Boolean = false): List<Task> =
-    tasks.filter { it.isTask && it.occursOn(d) && (includeSkipped || !isSkipped(it, d)) }
+    shownTasks.filter { it.isTask && it.occursOn(d) && (includeSkipped || !isSkipped(it, d)) }
 
 fun AppState.eventsOn(d: LocalDate): List<Pair<Task, LocalDate>> =
-    tasks.asSequence().filter { !it.isTask }.mapNotNull { t -> t.startCovering(d)?.let { t to it } }
+    shownTasks.asSequence().filter { !it.isTask }.mapNotNull { t -> t.startCovering(d)?.let { t to it } }
         .filter { (t, s) -> !isSkipped(t, s) }
         .sortedWith(compareBy({ it.first.time != null }, { it.first.time }))
         .toList()
 
 fun AppState.deadlinesOn(d: LocalDate): List<Task> =
-    tasks.filter { it.isTask && !it.repeating && it.deadline == d && it.date != d && !isDone(it, it.date) && !isSkipped(it, it.date) }
+    shownTasks.filter { it.isTask && !it.repeating && it.deadline == d && it.date != d && !isDone(it, it.date) && !isSkipped(it, it.date) }
 
 fun AppState.carried(today: LocalDate): List<Task> =
-    tasks.filter {
+    shownTasks.filter {
         val dl = it.deadline
         it.isTask && !it.repeating && dl != null && it.date.isBefore(today) && !dl.isBefore(today) &&
             !isDone(it, it.date) && !isSkipped(it, it.date)
     }.sortedBy { it.deadline }
 
 fun AppState.overdue(today: LocalDate): List<Task> =
-    tasks.filter {
+    shownTasks.filter {
         it.isTask && !it.repeating && (it.deadline ?: it.date).isBefore(today) && !isDone(it, it.date) && !isSkipped(it, it.date)
     }.sortedBy { it.date }
 
@@ -394,24 +486,96 @@ object Store {
         if (b64.isBlank()) null else android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
     }.getOrNull()
 
-    fun toJson(s: AppState, export: Boolean, photo: String? = null): String {
+    fun calendarJson(s: AppState, c: CalendarInfo): String {
+        val own = s.tasks.filter { s.calendarOf(it).id == c.id }
+        val ids = own.map { it.id }.toSet()
+        val part = AppState(
+            tasks = own, history = s.history.filter { it.taskId in ids },
+            skips = s.skips.filter { it.substringBefore('|') in ids }.toSet(), calendars = listOf(c)
+        )
+        return toJson(part, export = true, settings = false)
+    }
+
+    private fun glassJson(g: Glass) = JSONObject().apply {
+        put("on", g.on)
+        put("angle", g.angle)
+        put("light", g.light)
+        put("refraction", g.refraction)
+        put("depth", g.depth)
+        put("dispersion", g.dispersion)
+        put("frost", g.frost)
+        put("splay", g.splay)
+        put("tint", g.tint)
+        put("clear", g.clear)
+        put("ambient", g.ambient)
+        put("tilt", g.tilt)
+        put("style", g.style)
+        put("styleBlack", g.styleBlack)
+        put("v", GLASS_VERSION)
+    }
+
+    private fun parseGlass(o: JSONObject?): Glass {
+        val d = Glass()
+        if (o == null) return d
+        val current = o.optInt("v", 1) >= GLASS_VERSION
+        fun part(key: String, fallback: Int) = o.optInt(key, fallback).coerceIn(0, 100)
+        val saved = Glass(
+            on = o.optBoolean("on", d.on), angle = o.optInt("angle", d.angle).coerceIn(0, 359),
+            light = part("light", d.light), refraction = part("refraction", d.refraction), depth = part("depth", d.depth),
+            dispersion = part("dispersion", d.dispersion), frost = part("frost", d.frost),
+            splay = part("splay", d.splay), tint = part("tint", d.tint),
+            clear = part("clear", d.clear),
+            ambient = if (current) part("ambient", d.ambient) else d.ambient, tilt = o.optBoolean("tilt", d.tilt),
+            style = if (current) o.optInt("style", d.style).coerceIn(BACKDROP_OFF, BACKDROP_AURORA) else d.style,
+            styleBlack = if (current) o.optInt("styleBlack", d.styleBlack).coerceIn(BACKDROP_OFF, BACKDROP_AURORA) else d.styleBlack
+        )
+        if (current || !saved.on || o.optInt("v", 1) >= GLASS_PRESETS_VERSION) return saved
+        val name = OLD_LOOKS.firstOrNull { (_, l) -> l.copy(clear = saved.clear).sameLook(saved) }?.first ?: return saved
+        return saved.withOs(name)
+    }
+
+    private fun parseCalendars(arr: JSONArray?): List<CalendarInfo> {
+        val out = mutableListOf<CalendarInfo>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out += CalendarInfo(
+                o.optString("id", CAL_MAIN), o.optString("name", ""),
+                if (o.has("color")) o.optInt("color") else null, o.optBoolean("visible", true)
+            )
+        }
+        return withBuiltIns(out)
+    }
+
+    fun toJson(s: AppState, export: Boolean, photo: String? = null, settings: Boolean = true): String {
         val root = JSONObject()
         root.put("app", "DailyTracker")
         root.put("version", 2)
-        root.put("name", s.name)
-        root.put("theme", s.theme)
-        root.put("springy", s.springy)
-        root.put("showQuote", s.showQuote)
-        root.put("weekStartDay", s.weekStartDay)
-        root.put("country", s.country)
-        root.put("blurMode", s.blurMode)
-        root.put("showHolidays", s.showHolidays)
-        root.put("nudgeOn", s.nudgeOn)
-        root.put("reviewOn", s.reviewOn)
-        root.put("pfp", s.pfpVersion)
-        root.put("language", s.language)
-        root.put("calView", s.calView)
-        root.put("accent", s.accent)
+        if (settings) {
+            root.put("name", s.name)
+            root.put("theme", s.theme)
+            root.put("springy", s.springy)
+            root.put("showQuote", s.showQuote)
+            root.put("weekStartDay", s.weekStartDay)
+            root.put("country", s.country)
+            root.put("showHolidays", s.showHolidays)
+            root.put("nudgeOn", s.nudgeOn)
+            root.put("reviewOn", s.reviewOn)
+            root.put("pfp", s.pfpVersion)
+            root.put("language", s.language)
+            root.put("calView", s.calView)
+            root.put("accent", s.accent)
+            root.put("glass", glassJson(s.glass))
+        }
+        root.put("calendars", JSONArray().also { arr ->
+            s.calendars.forEach { c ->
+                arr.put(JSONObject().apply {
+                    put("id", c.id)
+                    put("name", c.name)
+                    c.color?.let { put("color", it) }
+                    put("visible", c.visible)
+                })
+            }
+        })
         if (photo != null) root.put("photo", photo)
         if (!export) {
             root.put("onboarded", s.onboarded)
@@ -440,6 +604,7 @@ object Store {
                     if (t.location.isNotBlank()) put("location", t.location)
                     put("alerts", t.alerts.joinToString(","))
                     t.deadline?.let { put("deadline", it.toString()) }
+                    if (t.calendar != CAL_MAIN) put("calendar", t.calendar)
                 })
             }
         })
@@ -465,6 +630,7 @@ object Store {
             val arr = root.getJSONArray("tasks")
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val kind = runCatching { Kind.valueOf(o.optString("kind", "TASK")) }.getOrDefault(Kind.TASK)
                 val time = if (o.has("time")) LocalTime.parse(o.getString("time")) else null
                 tasks += Task(
                     id = o.getString("id"),
@@ -479,14 +645,15 @@ object Store {
                     shifts = o.optString("shifts", "").split(';').filter { it.contains(':') }.mapNotNull {
                         runCatching { LocalDate.parse(it.substringBefore(':')) to it.substringAfter(':').toInt() }.getOrNull()
                     },
-                    kind = runCatching { Kind.valueOf(o.optString("kind", "TASK")) }.getOrDefault(Kind.TASK),
+                    kind = kind,
                     endTime = if (o.has("end")) runCatching { LocalTime.parse(o.getString("end")) }.getOrNull() else null,
                     spanDays = o.optInt("span", 0).coerceIn(0, 60),
                     unit = o.optInt("unit", 0).coerceIn(0, 2),
                     location = o.optString("location", ""),
                     alerts = if (o.has("alerts")) o.getString("alerts").split(',').mapNotNull { it.trim().toIntOrNull() }
                         else if (time != null) listOf(0) else emptyList(),
-                    deadline = if (o.has("deadline")) runCatching { LocalDate.parse(o.getString("deadline")) }.getOrNull() else null
+                    deadline = if (o.has("deadline")) runCatching { LocalDate.parse(o.getString("deadline")) }.getOrNull() else null,
+                    calendar = o.optString("calendar", if (kind == Kind.BIRTHDAY && !root.has("calendars")) CAL_BIRTHDAYS else CAL_MAIN)
                 )
             }
             val history = mutableListOf<DoneRecord>()
@@ -519,7 +686,6 @@ object Store {
                 language = root.optString("language", ""),
                 tipsDone = root.optBoolean("tipsDone", root.optBoolean("onboarded", root.optBoolean("hintSeen", false))),
                 onboarded = root.optBoolean("onboarded", root.optBoolean("hintSeen", false)),
-                blurMode = root.optInt("blurMode", 1).coerceIn(0, 2),
                 showHolidays = root.optBoolean("showHolidays", true),
                 nudgeOn = root.optBoolean("nudgeOn", true),
                 reviewOn = root.optBoolean("reviewOn", true),
@@ -528,7 +694,9 @@ object Store {
                 seenInsightsSwipe = root.optBoolean("seenInsightsSwipe", false),
                 pfpVersion = root.optLong("pfp", 0L),
                 calView = root.optInt("calView", 30).takeIf { it in setOf(0, 1, 3, 7, 30) } ?: 30,
-                accent = root.optInt("accent", 0).coerceIn(0, ACCENT_COUNT - 1)
+                accent = root.optInt("accent", 0).coerceIn(0, ACCENT_COUNT - 1),
+                calendars = parseCalendars(root.optJSONArray("calendars")),
+                glass = parseGlass(root.optJSONObject("glass"))
             )
         } catch (e: Exception) {
             null
@@ -580,6 +748,11 @@ object Lang {
         if (i < 0) return en
         return table[en]?.getOrNull(i)?.takeIf { it.isNotBlank() } ?: en
     }
+
+    fun fill(lang: String, en: String, vararg args: String): String =
+        PLACEHOLDER.replace(tr(lang, en)) { m -> args.getOrNull(m.groupValues[1].toInt() - 1) ?: m.value }
+
+    private val PLACEHOLDER = Regex("\\{(\\d)\\}")
 }
 
 @Composable
@@ -702,6 +875,8 @@ object Holidays {
 object Reminders {
     const val CHANNEL = "task_reminders"
     const val CHANNEL_SUMMARY = "daily_summary"
+    private const val CHANNEL_LIVE = "live_progress"
+    private const val LIVE_ID = 9003
     const val ACTION_FIRE = "com.kirillshybaiev.dailytracker.FIRE"
     const val ACTION_DONE = "com.kirillshybaiev.dailytracker.DONE"
     const val ACTION_SNOOZE = "com.kirillshybaiev.dailytracker.SNOOZE"
@@ -715,6 +890,8 @@ object Reminders {
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Task reminders", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CHANNEL_SUMMARY, "Evening nudge & weekly review", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.cancel(LIVE_ID)
+        nm.deleteNotificationChannel(CHANNEL_LIVE)
     }
 
     fun canExact(c: Context): Boolean =
@@ -992,11 +1169,20 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveTask(t: Task) {
         mutate { s ->
-            val exists = s.tasks.any { it.id == t.id }
-            s.copy(tasks = if (exists) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t)
+            val old = s.tasks.find { it.id == t.id }
+            s.copy(
+                tasks = if (old != null) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t,
+                calendars = if (old?.calendar == t.calendar) s.calendars
+                else s.calendars.map { if (it.id == t.calendar) it.copy(visible = true) else it }
+            )
         }
         Reminders.cancel(ctx, t)
         Reminders.schedule(ctx, t)
+    }
+
+    fun updateTask(t: Task) {
+        if (state.value.tasks.none { it.id == t.id }) return
+        saveTask(t)
     }
 
     fun deleteTask(t: Task): () -> Unit {
@@ -1034,11 +1220,24 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun moveToTomorrow(task: Task, from: LocalDate): () -> Unit {
-        val to = from.plusDays(1)
+    fun skipDays(task: Task, dates: List<LocalDate>): () -> Unit {
+        val before = state.value
+        val keys = dates.filter { !before.isDone(task, it) }.map { "${task.id}|$it" }.toSet() - before.skips
+        mutate { it.copy(skips = it.skips + keys) }
+        Reminders.schedule(ctx, task)
+        return {
+            mutate { s -> s.copy(skips = s.skips - keys) }
+            Reminders.schedule(ctx, task)
+        }
+    }
+
+    fun moveToTomorrow(task: Task, from: LocalDate): () -> Unit =
+        moveTo(task, from, (if (task.repeating) from else maxOf(task.date, LocalDate.now())).plusDays(1))
+
+    fun moveTo(task: Task, from: LocalDate, to: LocalDate): () -> Unit {
         if (!task.repeating) {
             val old = task
-            saveTask(task.copy(date = maxOf(task.date, LocalDate.now()).plusDays(1)))
+            saveTask(task.movedTo(to))
             return { saveTask(old) }
         }
         val copy = task.copy(id = java.util.UUID.randomUUID().toString(), repeating = false, date = to, shifts = emptyList())
@@ -1076,6 +1275,7 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
             d = d.plusDays(1)
             n++
         }
+        keys -= before.skips
         mutate { it.copy(skips = it.skips + keys) }
         Reminders.schedule(ctx, task)
         return {
@@ -1093,6 +1293,39 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
         return {
             mutate { s -> s.copy(skips = s.skips + removed) }
             Reminders.schedule(ctx, task)
+        }
+    }
+
+    // ───────── calendars ─────────
+
+    fun saveCalendar(c: CalendarInfo) {
+        mutate { s ->
+            s.copy(calendars = if (s.calendars.any { it.id == c.id }) s.calendars.map { if (it.id == c.id) c else it } else s.calendars + c)
+        }
+    }
+
+    fun toggleCalendar(id: String) {
+        mutate { s -> s.copy(calendars = s.calendars.map { if (it.id == id) it.copy(visible = !it.visible) else it }) }
+    }
+
+    fun deleteCalendar(c: CalendarInfo, keepItems: Boolean): () -> Unit {
+        val own = state.value.tasks.filter { it.calendar == c.id }
+        val ids = own.map { it.id }.toSet()
+        if (!keepItems) own.forEach { Reminders.cancel(ctx, it) }
+        mutate { s ->
+            s.copy(
+                calendars = s.calendars.filter { it.id != c.id },
+                tasks = if (keepItems) s.tasks.map { if (it.id in ids) it.copy(calendar = CAL_MAIN) else it }
+                else s.tasks.filter { it.id !in ids }
+            )
+        }
+        return {
+            mutate { s ->
+                val kept = s.tasks.map { if (it.id in ids) it.copy(calendar = c.id) else it }
+                val have = kept.map { it.id }.toSet()
+                s.copy(calendars = withBuiltIns(s.calendars + c), tasks = kept + own.filter { it.id !in have })
+            }
+            own.forEach { Reminders.schedule(ctx, it) }
         }
     }
 
@@ -1120,7 +1353,7 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    fun setBlur(mode: Int) { mutate { it.copy(blurMode = mode) } }
+    fun setGlass(g: Glass) { mutate { it.copy(glass = g) } }
     fun setCalView(v: Int) { mutate { it.copy(calView = v) } }
 
     fun setWeekStart(day: Int) {
@@ -1145,12 +1378,13 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
             val merged = cur.copy(
                 tasks = (cur.tasks + imported.tasks).distinctBy { it.id },
                 history = (cur.history + imported.history).distinct(),
-                skips = cur.skips + imported.skips
+                skips = cur.skips + imported.skips,
+                calendars = withBuiltIns(cur.calendars + imported.calendars)
             )
             if (!withSettings) merged else merged.copy(
                 name = imported.name, theme = imported.theme, springy = imported.springy, showQuote = imported.showQuote,
                 weekStartDay = imported.weekStartDay, country = imported.country, language = imported.language,
-                blurMode = imported.blurMode, showHolidays = imported.showHolidays, accent = imported.accent,
+                glass = imported.glass, showHolidays = imported.showHolidays, accent = imported.accent,
                 nudgeOn = imported.nudgeOn, reviewOn = imported.reviewOn
             )
         }
@@ -1232,7 +1466,19 @@ object WidgetBitmaps {
         val bmp = Bitmap.createBitmap(max(1, (wDp * sc).toInt()), max(1, (hDp * sc).toInt()), Bitmap.Config.ARGB_8888)
         val cv = Canvas(bmp)
         val r = cornerDp(c) * sc
-        cv.drawRoundRect(RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+        val box = RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+        cv.drawRoundRect(box, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+        if ((bg ushr 24) in 1..254) {
+            box.inset(sc * 0.7f, sc * 0.7f)
+            cv.drawRoundRect(box, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = sc * 1.4f
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, box.right, box.bottom, intArrayOf(0xB3FFFFFF.toInt(), 0x1AFFFFFF, 0x73FFFFFF), floatArrayOf(0f, 0.5f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            })
+        }
         return Art(bmp, cv, sc)
     }
 
@@ -1444,8 +1690,9 @@ data class WidgetLook(
 )
 
 object WidgetStyle {
-    val names = listOf("Light", "Dark", "Black", "Transparent")
+    val names = listOf("Light", "Dark", "Black", "Transparent", "Glass")
     const val TRANSPARENT = 3
+    const val GLASS = 4
 
     fun accent(c: Context, p: WidgetPalette, s: AppState = Store.get(c)): Int {
         val darkBg = android.graphics.Color.luminance(p.text) > 0.5f
@@ -1479,7 +1726,8 @@ object WidgetStyle {
         else -> {
             val light = when (look.textMode) { 1 -> true; 2 -> false; else -> isNight(c) }
             val b = lightOnDark(light)
-            WidgetPalette(0x00000000, b.text, b.secondary, b.divider, b.ring, b.primary, b.onPrimary, b.faint, b.partial)
+            val bg = if (look.bg != GLASS) 0x00000000 else if (light) 0x66141820 else 0x80FFFFFF.toInt()
+            WidgetPalette(bg, b.text, b.secondary, b.divider, b.ring, b.primary, b.onPrimary, b.faint, b.partial)
         }
     }
 }
@@ -1550,7 +1798,13 @@ open class BaseTasksWidget(private val clock: Boolean) : AppWidgetProvider() {
 
             val seeThrough = (p.bgColor ushr 24) == 0
             views.setViewVisibility(R.id.widget_bg, if (seeThrough) View.GONE else View.VISIBLE)
-            if (!seeThrough) views.setInt(R.id.widget_bg, "setColorFilter", p.bgColor)
+            val glassy = (p.bgColor ushr 24) in 1..254
+            val darkGlass = android.graphics.Color.luminance(p.text) > 0.5f
+            views.setImageViewResource(
+                R.id.widget_bg,
+                if (!glassy) R.drawable.widget_bg else if (darkGlass) R.drawable.widget_glass_dark else R.drawable.widget_glass_light
+            )
+            if (!seeThrough) views.setInt(R.id.widget_bg, "setColorFilter", if (glassy) 0 else p.bgColor)
             views.setViewVisibility(R.id.widget_title, if (clock) View.GONE else View.VISIBLE)
             views.setViewVisibility(R.id.widget_clock, if (clock) View.VISIBLE else View.GONE)
             views.setTextColor(R.id.widget_title, accent)
@@ -1651,7 +1905,7 @@ class TasksWidgetService : RemoteViewsService() {
             val done = state.isDone(t, today)
             val rv = RemoteViews(c.packageName, R.layout.widget_item)
 
-            val circleColor = t.color ?: if (done) accent else p.ring
+            val circleColor = state.colorOf(t) ?: if (done) accent else p.ring
             rv.setImageViewResource(R.id.item_circle, if (done) R.drawable.widget_dot else R.drawable.widget_ring)
             rv.setInt(R.id.item_circle, "setColorFilter", circleColor)
             rv.setViewVisibility(R.id.item_tick, if (done) View.VISIBLE else View.GONE)

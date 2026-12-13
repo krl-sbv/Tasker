@@ -163,6 +163,14 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -205,13 +213,28 @@ fun isDarkUi(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5
 
 @Composable
 fun Modifier.softShadow(shape: Shape, elevation: Dp = 14.dp): Modifier {
-    if (isDarkUi()) return this.border(0.7.dp, Color.White.copy(alpha = 0.07f), shape)
-    val c = Color.Black.copy(alpha = 0.22f)
-    return this.shadow(elevation, shape, clip = false, ambientColor = c, spotColor = c)
+    if (isDarkUi()) {
+        val deep = this.shadow(elevation, shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
+        return if (LocalGlass.current.on) deep else deep.border(0.7.dp, Color.White.copy(alpha = 0.07f), shape)
+    }
+    val c = Color.Black.copy(alpha = 0.12f)
+    return this.shadow(elevation * 0.6f, shape, clip = false, ambientColor = c, spotColor = c)
 }
 
 @Composable
 fun elevatedColor(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
+
+val LocalCalendars = compositionLocalOf { BUILT_IN_CALENDARS }
+
+@Composable
+fun taskColor(t: Task): Color? =
+    (t.color ?: LocalCalendars.current.let { all -> all.find { it.id == t.calendar } ?: all.firstOrNull() }?.color)?.let { Color(it) }
+
+@Composable
+fun calendarColor(c: CalendarInfo): Color = c.color?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
+
+@Composable
+fun calendarName(c: CalendarInfo): String = c.name.ifBlank { if (c.id == CAL_BIRTHDAYS) tx("Birthdays") else tx("Personal") }
 
 val TASK_COLORS = listOf(
     Color(0xFFF2474E), Color(0xFFFF8A34), Color(0xFFF5C23A), Color(0xFF2FC56F),
@@ -243,10 +266,10 @@ fun TrackerTheme(dark: Boolean, oled: Boolean, springy: Boolean, accent: Int = 0
                 primary = primary, onPrimary = onColor(primary),
                 primaryContainer = primary.copy(alpha = 0.11f).compositeOver(Color.White), onPrimaryContainer = primary,
                 tertiary = Color(0xFFFF7A45),
-                background = Color(0xFFF3F4F6), onBackground = Color(0xFF16171A),
-                surface = Color.White, onSurface = Color(0xFF16171A),
-                surfaceVariant = Color(0xFFEEEFF2), onSurfaceVariant = Color(0xFF8A8D94),
-                outline = Color(0xFFE6E7EB),
+                background = Color(0xFFF2F2F7), onBackground = Color.Black,
+                surface = Color.White, onSurface = Color.Black,
+                surfaceVariant = Color(0xFFE5E5EA), onSurfaceVariant = Color(0xFF8A8A8E),
+                outline = Color(0xFFE5E5EA),
                 surfaceContainer = Color.White, surfaceContainerHigh = Color.White, surfaceContainerHighest = Color.White
             )
         }
@@ -302,9 +325,9 @@ private class PressDimNode(private val source: InteractionSource, private val co
         coroutineScope.launch {
             source.interactions.collect { i ->
                 when (i) {
-                    is PressInteraction.Press -> launch { level.animateTo(1f, tween(80)) { invalidateDraw() } }
+                    is PressInteraction.Press -> launch { level.animateTo(1f, tween(60)) { invalidateDraw() } }
                     is PressInteraction.Release, is PressInteraction.Cancel ->
-                        launch { level.animateTo(0f, tween(260, easing = LinearOutSlowInEasing)) { invalidateDraw() } }
+                        launch { level.animateTo(0f, tween(180, easing = LinearOutSlowInEasing)) { invalidateDraw() } }
                 }
             }
         }
@@ -319,20 +342,19 @@ private class PressDimNode(private val source: InteractionSource, private val co
 // ═══════════════ Haptics ═══════════════
 
 class Haptics(private val view: View) {
-    fun tick() { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+    fun tick() { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+    fun fine() { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
     fun confirm() {
         view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
     }
     fun toggle(on: Boolean) {
         view.performHapticFeedback(
             if (Build.VERSION.SDK_INT >= 34) (if (on) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF)
-            else HapticFeedbackConstants.CLOCK_TICK
+            else HapticFeedbackConstants.VIRTUAL_KEY
         )
     }
     fun lift() { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-    fun step() {
-        view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_FREQUENT_TICK else HapticFeedbackConstants.CLOCK_TICK)
-    }
+    fun step() { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
 }
 
 @Composable
@@ -352,15 +374,6 @@ fun RootBox(content: @Composable BoxScope.() -> Unit) {
 }
 
 @Composable
-fun SheetPanel(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = MaterialTheme.colorScheme.surface
-    ) { Box(Modifier.fillMaxSize(), content = content) }
-}
-
-@Composable
 fun bottomSpace(extra: Dp): Dp =
     WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + extra
 
@@ -375,9 +388,9 @@ fun Card(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: 
     val press = pressProgress(src)
     CompositionLocalProvider(LocalIconPress provides press) {
         Column(
-            modifier.fillMaxWidth()
+            modifier.fillMaxWidth().dropShadow(CardShape, cardColor())
                 .then(if (onClick != null) Modifier.springClick(CardShape, 0.98f, source = src, onClick = onClick) else Modifier.clip(CardShape))
-                .background(cardColor()),
+                .glassBox(CardShape, cardColor()),
             content = content
         )
     }
@@ -389,7 +402,7 @@ fun CardGroup(modifier: Modifier = Modifier, inset: Dp = 16.dp, content: @Compos
     val cuts = remember { mutableListOf<Int>() }
     Layout(
         content = content,
-        modifier = modifier.fillMaxWidth().clip(CardShape).background(cardColor()).drawWithContent {
+        modifier = modifier.fillMaxWidth().dropShadow(CardShape, cardColor()).clip(CardShape).glassBox(CardShape, cardColor()).drawWithContent {
             drawContent()
             val x = inset.toPx()
             val w = 0.6.dp.toPx().coerceAtLeast(1f)
@@ -501,17 +514,21 @@ fun LargeTitleScaffold(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (off < 0f && off > -rangePx) {
                     val target = if (off < -rangePx / 2f) -rangePx else 0f
-                    animate(off, target, animationSpec = if (springy) spring(dampingRatio = 1f, stiffness = 600f) else snap()) { v, _ -> off = v }
+                    animate(off, target, animationSpec = if (springy) spring(dampingRatio = 1f, stiffness = 900f) else snap()) { v, _ -> off = v }
                 }
                 return Velocity.Zero
             }
         }
     }
     val f = (-off / rangePx).coerceIn(0f, 1f)
+    val ambient = rememberAmbient()
     Surface(
         modifier = modifier.fillMaxSize().clickable(interactionSource = block, indication = null, onClick = {}),
         color = cs.background, contentColor = cs.onBackground
     ) {
+        Box(Modifier.fillMaxSize()) {
+        AmbientLayer(ambient)
+        CompositionLocalProvider(LocalAmbient provides ambient) {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                 Row(
@@ -556,17 +573,21 @@ fun LargeTitleScaffold(
             }
             Column(Modifier.weight(1f).fillMaxWidth().rubberBand().nestedScroll(conn), content = content)
         }
+        }
+        }
     }
 }
 
 @Composable
 fun AutoHidePill(
     labels: List<String>, pager: PagerState, springy: Boolean, onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier, forceVisible: Boolean = false, startVisible: Boolean = false, slotW: Dp = 96.dp
+    modifier: Modifier = Modifier, forceVisible: Boolean = false, startVisible: Boolean = false, slotW: Dp = 96.dp,
+    backdrop: Backdrop? = null
 ) {
     var visible by remember { mutableStateOf(startVisible) }
-    LaunchedEffect(pager.isScrollInProgress) {
-        if (pager.isScrollInProgress) visible = true else { delay(if (startVisible) 2200 else 1100); visible = false }
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(pager.isScrollInProgress, held) {
+        if (pager.isScrollInProgress || held) visible = true else { delay(if (startVisible) 2200 else 1100); visible = false }
     }
     val show by animateFloatAsState(
         if (visible || forceVisible) 1f else 0f,
@@ -574,7 +595,7 @@ fun AutoHidePill(
     )
     if (show > 0.01f) {
         TabPill(
-            labels = labels, pager = pager, onSelect = onSelect, slotW = slotW, enabled = show > 0.6f,
+            labels = labels, pager = pager, onSelect = onSelect, slotW = slotW, enabled = show > 0.6f, backdrop = backdrop, onHold = { held = it },
             modifier = modifier.graphicsLayer {
                 alpha = show.coerceIn(0f, 1f)
                 translationY = (1f - show) * 28.dp.toPx()
@@ -611,7 +632,7 @@ fun CoachCard(step: Int, total: Int, text: String, last: Boolean, onNext: () -> 
     val shape = RoundedCornerShape(24.dp)
     Column(
         modifier.padding(horizontal = 16.dp).fillMaxWidth().softShadow(shape, 18.dp)
-            .clip(shape).background(elevatedColor()).padding(20.dp)
+            .glass(shape, elevatedColor(), panel = true).padding(20.dp)
     ) {
         Text("$step / $total", fontSize = 12.sp, color = cs.primary, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
@@ -628,7 +649,7 @@ fun ColorDot(c: Color?, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.size(38.dp).then(if (ring > 0.dp) Modifier.border(ring, c ?: cs.onSurfaceVariant, CircleShape) else Modifier).padding(4.dp)
             .springClick(CircleShape, 0.85f, onClick = onClick)
-            .background(c ?: cs.surfaceVariant),
+            .glassBox(CircleShape, c ?: cs.surfaceVariant, accent = c != null),
         contentAlignment = Alignment.Center
     ) {
         if (c == null) Text("–", color = cs.onSurfaceVariant)
@@ -669,37 +690,74 @@ fun SwipeHint(visible: Boolean, text: String, modifier: Modifier = Modifier) {
 @Composable
 fun TabPill(
     labels: List<String>, pager: PagerState, onSelect: (Int) -> Unit, modifier: Modifier = Modifier,
-    slotW: Dp = 104.dp, enabled: Boolean = true
+    slotW: Dp = 104.dp, enabled: Boolean = true, backdrop: Backdrop? = null, onHold: (Boolean) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val slotH = 40.dp
     val slotPx = with(LocalDensity.current) { slotW.toPx() }
-    Surface(
-        modifier = modifier.softShadow(RShape(22.dp), 16.dp),
-        shape = RShape(22.dp),
-        color = elevatedColor(),
-        contentColor = cs.onSurface
-    ) {
-        Box(Modifier.padding(4.dp)) {
-            Box(
-                Modifier.size(slotW, slotH)
-                    .offset { IntOffset(((pager.currentPage + pager.currentPageOffsetFraction) * slotPx).roundToInt(), 0) }
-                    .clip(RShape(14.dp)).background(cs.primary)
+    CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
+        val scope = rememberCoroutineScope()
+        val haptics = rememberHaptics()
+        val springy = LocalSpringy.current
+        var held by remember { mutableStateOf(false) }
+        var hover by remember { mutableIntStateOf(0) }
+        val lift by animateFloatAsState(if (held) 1f else 0f, if (springy) fluid(0.3f, 0.25f) else tween(120), label = "pillLift")
+        val goal = remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(held) {
+            if (!held) return@LaunchedEffect
+            var at = pager.currentPage + pager.currentPageOffsetFraction
+            while (held) {
+                withFrameNanos { }
+                at += (goal.floatValue - at) * 0.35f
+                val page = at.roundToInt().coerceIn(0, labels.size - 1)
+                pager.scrollToPage(page, (at - page).coerceIn(-0.5f, 0.5f))
+            }
+        }
+        val bar = rememberBackdrop()
+        val nut = RShape(20.dp)
+        val place = Modifier.size(slotW, slotH).offset { IntOffset(((pager.currentPage + pager.currentPageOffsetFraction) * slotPx).roundToInt(), 0) }
+        Box(
+            modifier.softShadow(RShape(22.dp), 16.dp).slideSelect(
+                labels.size to enabled,
+                onHold = { on ->
+                    if (on) { haptics.lift(); goal.floatValue = pager.currentPage.toFloat(); hover = pager.currentPage }
+                    held = on && enabled
+                    onHold(held)
+                },
+                onMove = { x ->
+                    goal.floatValue = ((x - 4.dp.toPx()) / slotPx - 0.5f).coerceIn(0f, labels.size - 1f)
+                    hover = goal.floatValue.roundToInt()
+                },
+                onEnd = { scope.launch { pager.animateScrollToPage(hover) } }
             )
-            Row {
-                labels.forEachIndexed { i, label ->
-                    Box(
-                        Modifier.size(slotW, slotH).springClick(RShape(16.dp), 0.95f, enabled = enabled) { onSelect(i) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val f = (1f - abs(pager.currentPage + pager.currentPageOffsetFraction - i)).coerceIn(0f, 1f)
-                        Text(
-                            label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
-                            color = lerp(cs.onSurface, cs.onPrimary, f)
-                        )
+        ) {
+            Box(if (lift > 0.01f) Modifier.backdropSource(bar) else Modifier) {
+                Box(Modifier.matchParentSize().glass(RShape(22.dp), elevatedColor(), backdrop, panel = true))
+                Box(Modifier.padding(4.dp)) {
+                    Box(place.graphicsLayer { alpha = 1f - 0.75f * lift.coerceIn(0f, 1f) }.glassNut(nut, backdrop, shift = { pager.currentPageOffsetFraction; Offset.Zero }))
+                    Row {
+                        labels.forEachIndexed { i, label ->
+                            Box(
+                                Modifier.size(slotW, slotH).springClick(nut, 0.95f, enabled = enabled) { haptics.tick(); onSelect(i) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val f = (1f - abs(pager.currentPage + pager.currentPageOffsetFraction - i)).coerceIn(0f, 1f)
+                                Text(
+                                    label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+                                    color = lerp(cs.onSurfaceVariant, cs.onSurface, f)
+                                )
+                            }
+                        }
                     }
                 }
             }
+            if (lift > 0.01f && LocalGlass.current.on) Box(
+                Modifier.padding(4.dp).then(place).graphicsLayer {
+                    alpha = lift.coerceIn(0f, 1f)
+                    scaleX = 1f + 0.08f * lift
+                    scaleY = 1f + 0.2f * lift
+                }.glass(nut, elevatedColor(), bar, lens = true, shift = { pager.currentPageOffsetFraction; lift; Offset.Zero })
+            )
         }
     }
 }
@@ -723,17 +781,30 @@ fun ProgressRing(
     val cs = MaterialTheme.colorScheme
     val springy = LocalSpringy.current
     val p by animateFloatAsState(
-        progress.coerceIn(0f, 1f), if (springy) spring(dampingRatio = 1f, stiffness = 90f) else snap(), label = "ring"
+        progress.coerceIn(0f, 1f), if (springy) spring(dampingRatio = 1f, stiffness = 350f) else snap(), label = "ring"
     )
-    val c by animateColorAsState(color, tween(300), label = "ringColor")
+    val c by animateColorAsState(color, tween(180), label = "ringColor")
     val track = cs.onSurface.copy(alpha = 0.07f)
+    val look = glassLook()
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {
             val sw = stroke.toPx()
             val tl = Offset(sw / 2f, sw / 2f)
             val sz = Size(size.width - sw, size.height - sw)
             drawArc(track, 0f, 360f, false, tl, sz, style = Stroke(sw))
-            if (p > 0.001f) drawArc(c, -90f, 360f * p, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
+            if (p > 0.001f) {
+                if (look.glass.on) for (i in 1..4) {
+                    drawArc(c.copy(alpha = 0.1f * look.shine), -90f, 360f * p, false, tl, sz, style = Stroke(sw * (1f + 0.45f * i), cap = StrokeCap.Round))
+                }
+                drawArc(c, -90f, 360f * p, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
+                if (look.glass.on) {
+                    val gloss = Brush.linearGradient(
+                        0f to Color.White.copy(alpha = 0.55f * look.glass.light / 100f), 0.5f to Color.Transparent,
+                        1f to Color.White.copy(alpha = 0.2f * look.glass.light / 100f), start = Offset.Zero, end = Offset(size.width, size.height)
+                    )
+                    drawArc(gloss, -90f, 360f * p, false, tl - Offset(sw * 0.22f, sw * 0.22f), Size(sz.width + sw * 0.44f, sz.height + sw * 0.44f), style = Stroke(sw * 0.3f, cap = StrokeCap.Round))
+                }
+            }
         }
         content()
     }
@@ -743,7 +814,7 @@ fun ProgressRing(
 
 val LocalSpringy = compositionLocalOf { true }
 
-const val MOTION_SCALE = 0.72f
+const val MOTION_SCALE = 0.58f
 
 fun fluidStiffness(seconds: Float): Float = (2.0 * Math.PI / (seconds * MOTION_SCALE)).let { (it * it).toFloat() }
 
@@ -803,10 +874,10 @@ fun pressProgress(source: InteractionSource): State<Float> {
         if (!springy) return@LaunchedEffect
         source.interactions.collect { i ->
             when (i) {
-                is PressInteraction.Press -> launch { a.animateTo(1f, fluid(0.16f)) }
+                is PressInteraction.Press -> launch { a.animateTo(1f, fluid(0.1f)) }
                 is PressInteraction.Release, is PressInteraction.Cancel -> launch {
-                    if (a.value < 0.65f) a.animateTo(1f, fluid(0.1f))
-                    a.animateTo(0f, fluid(0.5f, 0.38f))
+                    if (a.value < 0.65f) a.animateTo(1f, fluid(0.06f))
+                    a.animateTo(0f, fluid(0.4f, 0.34f))
                 }
             }
         }
@@ -925,8 +996,8 @@ fun Modifier.iconPop(trigger: Any?, depth: Float = 0.74f, turn: Float = 0f): Mod
         if (last[0] == trigger) return@LaunchedEffect
         last[0] = trigger
         if (!springy) return@LaunchedEffect
-        s.animateTo(1f, fluid(0.12f))
-        s.animateTo(0f, fluid(0.55f, 0.45f))
+        s.animateTo(1f, fluid(0.08f))
+        s.animateTo(0f, fluid(0.42f, 0.42f))
     }
     return this.graphicsLayer {
         val k = s.value
@@ -999,13 +1070,28 @@ fun SwapText(
 }
 
 @Composable
+private fun GlassButton(
+    onClick: () -> Unit, modifier: Modifier, enabled: Boolean, color: Color, content: Color, accent: Boolean,
+    padding: PaddingValues, body: @Composable RowScope.() -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalContentColor provides if (enabled) content else cs.onSurface.copy(alpha = 0.38f)) {
+        ProvideTextStyle(TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp)) {
+            Row(
+                modifier.then(if (accent && enabled) Modifier.accentGlow(CtrlShape, color) else Modifier)
+                    .springClick(CtrlShape, 0.96f, enabled = enabled, onClick = onClick)
+                    .glassBox(CtrlShape, if (enabled) color else cs.onSurface.copy(alpha = 0.12f), accent = accent && enabled)
+                    .defaultMinSize(minHeight = 42.dp).padding(padding),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically, content = body
+            )
+        }
+    }
+}
+
+@Composable
 fun SButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
-    val src = remember { MutableInteractionSource() }
-    Button(
-        onClick = onClick, modifier = modifier.pressScale(src), enabled = enabled, shape = CtrlShape, interactionSource = src,
-        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp)
-    ) { ProvideTextStyle(TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp)) { content() } }
+    val cs = MaterialTheme.colorScheme
+    GlassButton(onClick, modifier, enabled, cs.primary, cs.onPrimary, true, PaddingValues(horizontal = 22.dp, vertical = 10.dp), content)
 }
 
 @Composable
@@ -1014,13 +1100,7 @@ fun SOutlinedButton(
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding, content: @Composable RowScope.() -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val src = remember { MutableInteractionSource() }
-    Button(
-        onClick = onClick, modifier = modifier.pressScale(src), enabled = enabled, shape = CtrlShape,
-        colors = ButtonDefaults.buttonColors(containerColor = cs.onSurface.copy(alpha = 0.06f), contentColor = cs.onSurface),
-        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-        contentPadding = contentPadding, interactionSource = src, content = content
-    )
+    GlassButton(onClick, modifier, enabled, cs.onSurface.copy(alpha = 0.06f), cs.onSurface, false, contentPadding, content)
 }
 
 @Composable
@@ -1038,7 +1118,7 @@ fun SIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, filled: Bool
     val press = pressProgress(src)
     Box(
         modifier.size(44.dp).padding(2.dp).springClick(CircleShape, 0.86f, source = src, onClick = onClick)
-            .then(if (filled) Modifier.background(cs.surface) else Modifier),
+            .then(if (filled) Modifier.glassBox(CircleShape, cs.surface) else Modifier),
         contentAlignment = Alignment.Center
     ) { CompositionLocalProvider(LocalIconPress provides press) { content() } }
 }
@@ -1060,8 +1140,9 @@ fun SSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
         if (checked) cs.primary else cs.onSurface.copy(alpha = 0.13f), if (springy) fluid(0.3f) else tween(140), label = "switchTrack"
     )
     val shadow = Color.Black.copy(alpha = 0.18f)
+    val look = glassLook()
     Canvas(
-        Modifier.size(50.dp, 30.dp).clip(RShape(15.dp))
+        Modifier.size(50.dp, 30.dp)
             .pointerInput(Unit) {
                 var moved = 0f
                 detectHorizontalDragGestures(
@@ -1079,12 +1160,15 @@ fun SSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
         val h = size.height
         val pad = 3.dp.toPx()
         val d = h - pad * 2
-        val extra = 6.dp.toPx() * press.value.coerceIn(0f, 1f)
+        val k = press.value.coerceIn(0f, 1f)
+        val extra = 6.dp.toPx() * k
         val travel = size.width - pad * 2 - d - extra
-        val left = pad + travel * x
-        drawRoundRect(track, cornerRadius = CornerRadius(h / 2f))
-        drawRoundRect(shadow, Offset(left, pad + 0.8.dp.toPx()), Size(d + extra, d), CornerRadius(d / 2f))
-        drawRoundRect(Color.White, Offset(left, pad), Size(d + extra, d), CornerRadius(d / 2f))
+        val thumb = Size(d + extra, d)
+        val at = Offset((pad + travel * x).coerceIn(pad, pad + travel.coerceAtLeast(0f)), pad)
+        drawHalo(look, cs.primary.copy(alpha = x.coerceIn(0f, 1f)), Offset.Zero, size, h / 2f, 7.dp.toPx())
+        drawGlass(look, track, Offset.Zero, size, h / 2f, accent = true)
+        drawRoundRect(shadow.copy(alpha = shadow.alpha * (1f - 0.5f * k)), at + Offset(0f, 0.8.dp.toPx()), thumb, CornerRadius(thumb.height / 2f))
+        drawGlass(look, Color.White.copy(alpha = if (look.glass.on) 0.95f - 0.16f * k else 1f), at, thumb, thumb.height / 2f)
     }
 }
 
@@ -1107,6 +1191,7 @@ fun SCheck(checked: Boolean, color: Color, modifier: Modifier = Modifier, size: 
     }
     val ring = cs.onSurfaceVariant.copy(alpha = 0.5f)
     val mark = onColor(color)
+    val look = glassLook()
     Canvas(modifier.size(size)) {
         val w = this.size.minDimension
         val r = w / 2f
@@ -1115,7 +1200,10 @@ fun SCheck(checked: Boolean, color: Color, modifier: Modifier = Modifier, size: 
         val b = burst.value
         if (b < 1f) drawCircle(color.copy(alpha = 0.4f * (1f - b)), r * (1f + 0.62f * b), style = Stroke(sw * 1.4f * (1f - b) + 0.5f))
         drawCircle(lerp(ring, color, q), r - sw / 2f, style = Stroke(sw))
-        if (q > 0f) drawCircle(color, r * q)
+        if (q > 0f) {
+            drawHalo(look, color.copy(alpha = q), center - Offset(r * q, r * q), Size(r * q * 2f, r * q * 2f), r * q, 6.dp.toPx())
+            drawGlassCircle(look, color, r * q, center)
+        }
         val t = ((p - 0.3f) / 0.7f).coerceIn(0f, 1f)
         if (t > 0f) {
             val a = Offset(w * 0.28f, w * 0.52f)
@@ -1138,46 +1226,134 @@ fun SCheck(checked: Boolean, color: Color, modifier: Modifier = Modifier, size: 
     }
 }
 
+private const val HOLD_MS = 130L
+
+fun Modifier.slideSelect(
+    key: Any?, onHold: (Boolean) -> Unit, onMove: PointerInputScope.(Float) -> Unit, onEnd: () -> Unit
+): Modifier = this.pointerInput(key) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var started = false
+        var finished = false
+        var last = down.position.x
+        var now = down.uptimeMillis
+        fun begin() { started = true; onHold(true) }
+        try {
+            while (true) {
+                val ev = if (started) awaitPointerEvent()
+                else withTimeoutOrNull((HOLD_MS - (now - down.uptimeMillis)).coerceAtLeast(1L)) { awaitPointerEvent() }
+                if (ev == null) { begin(); onMove(last); continue }
+                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                now = c.uptimeMillis
+                if (!c.pressed) { finished = started; break }
+                if (!started) {
+                    if (c.isConsumed) break
+                    val d = c.position - down.position
+                    if (abs(d.y) > viewConfiguration.touchSlop && abs(d.y) > abs(d.x)) break
+                    if (abs(d.x) > viewConfiguration.touchSlop) begin()
+                }
+                if (started) {
+                    c.consume()
+                    last = c.position.x
+                    onMove(last)
+                }
+            }
+        } finally {
+            if (started) onHold(false)
+        }
+        if (finished) onEnd()
+    }
+}
+
 @Composable
-fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun Segmented(
+    options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, live: Boolean = false
+) {
     val cs = MaterialTheme.colorScheme
     val springy = LocalSpringy.current
     val haptics = rememberHaptics()
     val density = LocalDensity.current
-    val pos by animateFloatAsState(
-        selected.toFloat(), if (springy) fluid(0.38f, 0.14f) else tween(160), label = "seg"
-    )
-    val dark = cs.background.luminance() < 0.5f
-    val thumb = if (dark) cs.onSurface.copy(alpha = 0.16f).compositeOver(cs.surface) else cs.surface
+    val scope = rememberCoroutineScope()
+    val look = glassLook()
+    val shape = RShape(16.dp)
+    val pick by rememberUpdatedState(onSelect)
+    val chosen by rememberUpdatedState(selected)
+    var held by remember { mutableStateOf(false) }
+    var hover by remember { mutableIntStateOf(selected.coerceAtLeast(0)) }
+    var pending by remember { mutableIntStateOf(-1) }
+    val pos = remember { Animatable(selected.coerceAtLeast(0).toFloat()) }
+    LaunchedEffect(selected) { pending = -1 }
+    LaunchedEffect(selected, held, pending) {
+        val goal = if (pending >= 0) pending else selected
+        if (!held && goal >= 0) pos.animateTo(goal.toFloat(), if (springy) fluid(0.38f, 0.14f) else tween(160))
+    }
+    val lift by animateFloatAsState(if (held) 1f else 0f, if (springy) fluid(0.3f, 0.28f) else tween(120), label = "segLift")
+    val shown by animateFloatAsState(if (selected >= 0 || held) 1f else 0f, fluid(0.3f), label = "segShown")
+    val thumb = if (look.dark) cs.onSurface.copy(alpha = 0.16f).compositeOver(cs.surface) else cs.surface
+    val labels = rememberBackdrop()
     var w by remember { mutableIntStateOf(0) }
     val n = options.size.coerceAtLeast(1)
-    val slot = ((w - with(density) { 6.dp.toPx() }) / n).coerceAtLeast(0f)
+    val pad = with(density) { 3.dp.toPx() }
+    val slot = ((w - pad * 2) / n).coerceAtLeast(0f)
+    val slotNow by rememberUpdatedState(slot)
+    fun Modifier.thumbPlace() = fillMaxHeight().width(with(density) { slot.toDp() })
+        .offset { IntOffset((pos.value * slot).roundToInt(), 0) }
     Box(
-        modifier.fillMaxWidth().height(38.dp).clip(RShape(19.dp)).background(cs.onSurface.copy(alpha = 0.06f))
-            .onSizeChanged { w = it.width }.padding(3.dp)
+        modifier.fillMaxWidth().height(38.dp).background(cs.onSurface.copy(alpha = 0.06f), RShape(19.dp))
+            .onSizeChanged { w = it.width }
+            .slideSelect(
+                n, onHold = { on -> held = on; if (on) { hover = chosen; haptics.lift() } },
+                onMove = { x ->
+                    if (slotNow > 0f) {
+                        val p = ((x - pad) / slotNow - 0.5f).coerceIn(-0.12f, n - 1 + 0.12f)
+                        scope.launch { pos.animateTo(p, fluid(0.2f)) }
+                        val i = p.roundToInt().coerceIn(0, n - 1)
+                        if (i != hover) {
+                            hover = i
+                            haptics.step()
+                            if (live) pick(i)
+                        }
+                    }
+                },
+                onEnd = {
+                    if (hover >= 0) {
+                        pending = hover
+                        if (hover != chosen) pick(hover)
+                    }
+                }
+            ).padding(3.dp)
     ) {
-        Box(
-            Modifier.fillMaxHeight().width(with(density) { slot.toDp() })
-                .offset { IntOffset((pos * slot).roundToInt(), 0) }
-                .softShadow(RShape(16.dp), 3.dp).clip(RShape(16.dp)).background(thumb)
-        )
-        Row(Modifier.fillMaxSize()) {
-            options.forEachIndexed { i, label ->
-                val on = i == selected
-                val fg by animateColorAsState(if (on) cs.onSurface else cs.onSurfaceVariant, label = "segFg")
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(RShape(16.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            if (i != selected) { haptics.tick(); onSelect(i) }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        label, fontSize = 13.sp, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium
-                    )
+        Box(if (lift > 0.01f) Modifier.matchParentSize().backdropSource(labels) else Modifier.matchParentSize()) {
+            Box(
+                Modifier.thumbPlace().graphicsLayer { alpha = shown * (1f - 0.75f * lift.coerceIn(0f, 1f)) }
+                    .softShadow(shape, 3.dp).clip(shape).glassBox(shape, thumb)
+            )
+            Row(Modifier.fillMaxSize()) {
+                options.forEachIndexed { i, label ->
+                    val near = (1f - abs(pos.value - i)).coerceIn(0f, 1f) * shown
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().clip(shape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                if (i != selected) { haptics.tick(); onSelect(i) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label, fontSize = 13.sp, color = lerp(cs.onSurfaceVariant, cs.onSurface, near), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, fontWeight = if (near > 0.5f) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    }
                 }
             }
+        }
+        if (lift > 0.01f && look.glass.on) {
+            Box(
+                Modifier.thumbPlace().graphicsLayer {
+                    alpha = lift.coerceIn(0f, 1f)
+                    scaleX = 1f + 0.1f * lift
+                    scaleY = 1f + 0.24f * lift
+                }.glass(shape, thumb, labels, lens = true, shift = { pos.value; lift; Offset.Zero })
+            )
         }
     }
 }
@@ -1186,7 +1362,10 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
 fun SSlider(value: Float, onChange: (Float) -> Unit, from: Float, to: Float, modifier: Modifier = Modifier, step: Float = 0f) {
     val cs = MaterialTheme.colorScheme
     val haptics = rememberHaptics()
+    val look = glassLook()
     var w by remember { mutableStateOf(0) }
+    var held by remember { mutableStateOf(false) }
+    val lift by animateFloatAsState(if (held) 1f else 0f, fluid(0.3f, 0.3f), label = "sliderLift")
     val knobPx = with(LocalDensity.current) { 24.dp.toPx() }
     val current by rememberUpdatedState(onChange)
     val now by rememberUpdatedState(value)
@@ -1195,7 +1374,7 @@ fun SSlider(value: Float, onChange: (Float) -> Unit, from: Float, to: Float, mod
         val f = ((x - knobPx / 2f) / span).coerceIn(0f, 1f)
         var v = from + f * (to - from)
         if (step > 0f) v = (from + Math.round((v - from) / step) * step).coerceIn(from, to)
-        if (step > 0f && v != now) haptics.step()
+        if (step > 0f && v != now) haptics.fine()
         current(v)
     }
     val frac = ((value - from) / (to - from)).coerceIn(0f, 1f)
@@ -1204,15 +1383,22 @@ fun SSlider(value: Float, onChange: (Float) -> Unit, from: Float, to: Float, mod
     Canvas(
         modifier.fillMaxWidth().height(40.dp).onSizeChanged { w = it.width }
             .pointerInput(from, to, step) { detectTapGestures { setFromX(it.x) } }
-            .pointerInput(from, to, step) { detectHorizontalDragGestures { change, _ -> change.consume(); setFromX(change.position.x) } }
+            .pointerInput(from, to, step) {
+                detectHorizontalDragGestures(
+                    onDragStart = { held = true }, onDragEnd = { held = false }, onDragCancel = { held = false }
+                ) { change, _ -> change.consume(); setFromX(change.position.x) }
+            }
     ) {
         val cy = size.height / 2f
-        val th = 4.dp.toPx()
+        val th = 6.dp.toPx()
         val cx = knobPx / 2f + frac * (size.width - knobPx)
-        drawRoundRect(track, Offset(0f, cy - th / 2f), Size(size.width, th), CornerRadius(th / 2f))
-        drawRoundRect(active, Offset(0f, cy - th / 2f), Size(cx, th), CornerRadius(th / 2f))
-        drawCircle(Color.Black.copy(alpha = 0.16f), knobPx / 2f, Offset(cx, cy + 1.dp.toPx()))
-        drawCircle(Color.White, knobPx / 2f, Offset(cx, cy))
+        drawGlass(look, track, Offset(0f, cy - th / 2f), Size(size.width, th), th / 2f)
+        drawGlass(look, active, Offset(0f, cy - th / 2f), Size(cx, th), th / 2f, accent = true)
+        val k = lift.coerceIn(0f, 1f)
+        val knob = Size(knobPx * (1f + 0.5f * lift), knobPx * (1f + 0.2f * lift))
+        val at = Offset(cx - knob.width / 2f, cy - knob.height / 2f)
+        drawRoundRect(Color.Black.copy(alpha = 0.16f), at + Offset(0f, 1.dp.toPx()), knob, CornerRadius(knob.height / 2f))
+        drawGlass(look, Color.White.copy(alpha = if (look.glass.on) 0.95f - 0.6f * k else 1f), at, knob, knob.height / 2f)
     }
 }
 
@@ -1230,8 +1416,8 @@ fun MenuButton(
     val rot by animateFloatAsState(if (open) 180f else 0f, fluid(0.4f, 0.2f), label = "menuArrow")
     Box(modifier) {
         Row(
-            if (fill) Modifier.fillMaxWidth().springClick(CardShape, 0.98f) { if (onBeforeOpen()) open = true }
-                .background(cardColor()).padding(horizontal = 16.dp, vertical = 16.dp)
+            if (fill) Modifier.fillMaxWidth().dropShadow(CardShape, cardColor()).springClick(CardShape, 0.98f) { if (onBeforeOpen()) open = true }
+                .glassBox(CardShape, cardColor()).padding(horizontal = 16.dp, vertical = 16.dp)
             else Modifier.springClick(RShape(12.dp), 0.95f) { if (onBeforeOpen()) open = true }
                 .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1247,22 +1433,33 @@ fun MenuButton(
             Spacer(Modifier.width(4.dp))
             Chevron(Modifier.graphicsLayer { rotationZ = rot }, down = true)
         }
-        DropdownMenu(
-            expanded = open, onDismissRequest = { open = false },
-            containerColor = elevatedColor(), shape = RoundedCornerShape(18.dp), shadowElevation = 3.dp,
-            border = menuBorder()
-        ) { menu { open = false } }
+        SMenu(open, { open = false }) { menu { open = false } }
     }
+}
+
+@Composable
+fun Modifier.menuPick(on: Boolean): Modifier =
+    if (on) this.glassBox(RoundedCornerShape(16.dp), MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), accent = true, inset = 5.dp) else this
+
+@Composable
+fun SMenu(
+    expanded: Boolean, onDismiss: () -> Unit, width: Dp = Dp.Unspecified, gap: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit
+) {
+    val live = glassLive()
+    val shape = RoundedCornerShape(22.dp)
+    val sized = if (width.isSpecified) Modifier.width(width) else Modifier.widthIn(min = 190.dp)
+    DropdownMenu(
+        expanded = expanded, onDismissRequest = onDismiss, offset = DpOffset(0.dp, gap),
+        modifier = if (live) sized.glass(shape, elevatedColor(), panel = true) else sized,
+        containerColor = if (live) Color.Transparent else elevatedColor(), shape = shape, shadowElevation = 3.dp,
+        border = if (live) null else menuBorder()
+    ) { CompositionLocalProvider(LocalAmbient provides null) { content() } }
 }
 
 // ═══════════════ Dialogs ═══════════════
 
 @Composable
-fun CDialog(
-    title: String, text: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
-    dismiss: String = tx("Cancel"), onDismissButton: () -> Unit = onDismiss, destructive: Boolean = false
-) {
-    val cs = MaterialTheme.colorScheme
+fun PopDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.(closeThen: (() -> Unit) -> Unit) -> Unit) {
     val shown = remember { MutableTransitionState(false).apply { targetState = true } }
     var after by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun closeThen(action: () -> Unit) {
@@ -1280,38 +1477,52 @@ fun CDialog(
             exit = fadeOut(fluid(0.18f)) + scaleOut(fluid(0.26f), targetScale = 0.94f)
         ) {
             Column(
-                Modifier.padding(horizontal = 24.dp).widthIn(max = 420.dp).fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp)).background(elevatedColor()).padding(top = 24.dp, bottom = 16.dp),
+                Modifier.padding(horizontal = 24.dp).widthIn(max = 420.dp).fillMaxWidth().imePadding()
+                    .glass(RoundedCornerShape(28.dp), elevatedColor(), panel = true).padding(top = 24.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 24.dp)
-                )
-                if (text.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text, fontSize = 14.sp, lineHeight = 20.sp, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 24.dp)
-                    )
-                }
-                Spacer(Modifier.height(22.dp))
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DialogButton(dismiss, cs.onSurface.copy(alpha = 0.06f), cs.onSurface, Modifier.weight(1f)) { closeThen(onDismissButton) }
-                    DialogButton(
-                        confirm, if (destructive) RED.copy(alpha = 0.12f) else cs.primary,
-                        if (destructive) RED else cs.onPrimary, Modifier.weight(1f)
-                    ) { closeThen(onConfirm) }
-                }
-            }
+            ) { CompositionLocalProvider(LocalAmbient provides null) { content { closeThen(it) } } }
         }
     }
 }
 
 @Composable
-private fun DialogButton(label: String, bg: Color, fg: Color, modifier: Modifier, onClick: () -> Unit) {
+fun CDialog(
+    title: String, text: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
+    dismiss: String = tx("Cancel"), onDismissButton: () -> Unit = onDismiss, destructive: Boolean = false
+) {
+    val cs = MaterialTheme.colorScheme
+    PopDialog(onDismiss) { closeThen ->
+        DialogTitle(title)
+        if (text.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text, fontSize = 14.sp, lineHeight = 20.sp, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp)
+            )
+        }
+        Spacer(Modifier.height(22.dp))
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DialogButton(dismiss, cs.onSurface.copy(alpha = 0.06f), cs.onSurface, Modifier.weight(1f)) { closeThen(onDismissButton) }
+            DialogButton(
+                confirm, if (destructive) RED.copy(alpha = 0.12f) else cs.primary,
+                if (destructive) RED else cs.onPrimary, Modifier.weight(1f)
+            ) { closeThen(onConfirm) }
+        }
+    }
+}
+
+@Composable
+fun DialogTitle(title: String) {
+    Text(
+        title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 24.dp)
+    )
+}
+
+@Composable
+fun DialogButton(label: String, bg: Color, fg: Color, modifier: Modifier, onClick: () -> Unit) {
     Box(
-        modifier.height(46.dp).springClick(RShape(16.dp), 0.96f, onClick = onClick).background(bg),
+        modifier.height(46.dp).accentGlow(RShape(16.dp), bg).springClick(RShape(16.dp), 0.96f, onClick = onClick).glassBox(RShape(16.dp), bg, accent = bg.alpha > 0.3f),
         contentAlignment = Alignment.Center
     ) { Text(label, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
@@ -1341,11 +1552,10 @@ fun ColorPickerDialog(initial: Color?, onDismiss: () -> Unit, onPick: (Int) -> U
         hex = argbToHex(hsvToArgb(h, s, v))
     }
 
-    AlertDialog(
-        containerColor = cs.surface, shape = RoundedCornerShape(28.dp),
-        onDismissRequest = onDismiss,
-        title = { Text(tx("Custom color"), fontWeight = FontWeight.SemiBold) },
-        text = {
+    PopDialog(onDismiss) { closeThen ->
+        DialogTitle(tx("Custom color"))
+        Spacer(Modifier.height(18.dp))
+        Box(Modifier.padding(horizontal = 20.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
                     Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(16.dp))
@@ -1406,10 +1616,13 @@ fun ColorPickerDialog(initial: Color?, onDismiss: () -> Unit, onPick: (Int) -> U
                     )
                 }
             }
-        },
-        confirmButton = { STextButton(onClick = { onPick(current) }) { Text(tx("Use")) } },
-        dismissButton = { STextButton(onClick = onDismiss) { Text(tx("Cancel"), color = cs.onSurfaceVariant) } }
-    )
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DialogButton(tx("Cancel"), cs.onSurface.copy(alpha = 0.06f), cs.onSurface, Modifier.weight(1f)) { closeThen(onDismiss) }
+            DialogButton(tx("Use"), cs.primary, cs.onPrimary, Modifier.weight(1f)) { closeThen { onPick(current) } }
+        }
+    }
 }
 
 @Composable

@@ -84,6 +84,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -146,6 +150,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,14 +161,9 @@ data class DayStat(val date: LocalDate, val planned: Int, val done: Int) {
     val rate: Float? get() = if (planned > 0) (done.toFloat() / planned).coerceAtMost(1f) else null
 }
 
-data class Note(val text: String, val tone: Int)
-
 data class Advice(val title: String, val detail: String, val gain: Int, val score: Float)
 
-data class Analysis(
-    val rate: Float?, val dayRates: List<Float?>, val bestStreak: Int, val notes: List<Note>,
-    val tip: String = "", val advice: List<Advice> = emptyList()
-)
+data class Analysis(val rate: Float?, val dayRates: List<Float?>, val advice: List<Advice> = emptyList())
 
 fun pct(x: Float?) = if (x == null) "–" else "${(x * 100).roundToInt()}%"
 fun fmt1(x: Float) = String.format(Locale.getDefault(), "%.1f", x)
@@ -184,223 +184,151 @@ fun computeStats(state: AppState, today: LocalDate, days: Int): List<DayStat> {
     }
 }
 
-fun analyze(state: AppState, all: List<DayStat>, range: Int, today: LocalDate): Analysis {
-    val cur = all.takeLast(range)
-    val prev = all.dropLast(range).takeLast(range)
-    val rate = rateOf(cur)
-    val prevRate = rateOf(prev)
-
-    var run = 0
-    var best = 0
-    for (d in all) {
-        if (d.planned == 0) continue
-        if (d.done >= d.planned) { run++; best = max(best, run) } else run = 0
-    }
-
-    val notes = mutableListOf<Note>()
-    var fix: String? = null
-    if (state.tasks.none { it.isTask } && state.history.isEmpty()) {
-        notes += Note("Add a few tasks and finish them. Your insights will show up here.", 0)
-        return Analysis(rate, cur.map { it.rate }, best, notes, notes.first().text)
-    }
-    if (rate == null) {
-        notes += Note("Nothing was scheduled in the last $range days.", 0)
-        return Analysis(rate, cur.map { it.rate }, best, notes, notes.first().text)
-    }
-    val past = cur.filter { it.date != today }
-
-    val planDays = cur.filter { it.planned > 0 }
-    if (planDays.isNotEmpty()) {
-        val avgPlanned = planDays.sumOf { it.planned }.toFloat() / planDays.size
-        val avgDone = planDays.sumOf { it.done }.toFloat() / planDays.size
-        if (avgPlanned >= 4f && rate < 0.7f) {
-            val cut = ceil(avgPlanned - avgDone).toInt().coerceAtLeast(1)
-            notes += Note("You plan ${fmt1(avgPlanned)} tasks a day but finish ${fmt1(avgDone)}. Try removing or merging $cut of them.", -1)
-            if (fix == null) fix = "Plan fewer tasks: you finish about ${fmt1(avgDone)} of ${fmt1(avgPlanned)} a day."
-        }
-    }
-
-    data class TR(val task: Task, val done: Int, val total: Int) { val r get() = done.toFloat() / total }
-    val perTask = state.tasks.filter { it.isTask }.mapNotNull { t ->
-        val sched = past.filter { t.occursOn(it.date) && !state.isSkipped(t, it.date) }
-        if (sched.size < 4) null else TR(t, sched.count { state.isDone(t, it.date) }, sched.size)
-    }
-    val worst = perTask.minByOrNull { it.r }
-    if (worst != null && worst.r < 0.6f) {
-        val tip = if (worst.task.time == null) "Give it a reminder time." else "Try a lighter schedule, for example every other day."
-        notes += Note("“${worst.task.title}” slips the most: done ${worst.done} of ${worst.total} times (${pct(worst.r)}). $tip", -1)
-        if (fix == null) fix = if (worst.task.time == null) "Add a reminder time to “${worst.task.title}”." else "Try a lighter schedule for “${worst.task.title}”."
-    }
-
-    val withTime = perTask.filter { it.task.time != null }
-    val noTime = perTask.filter { it.task.time == null }
-    if (withTime.isNotEmpty() && noTime.isNotEmpty()) {
-        val a1 = withTime.sumOf { it.done }.toFloat() / withTime.sumOf { it.total }
-        val a2 = noTime.sumOf { it.done }.toFloat() / noTime.sumOf { it.total }
-        if (a1 - a2 >= 0.15f) {
-            val names = noTime.filter { it.r < 0.7f }.sortedBy { it.r }.take(2).joinToString(", ") { "“${it.task.title}”" }
-            notes += Note("Tasks with a reminder get done ${pct(a1)} of the time, without one ${pct(a2)}." + if (names.isNotEmpty()) " Add a time to $names." else "", 0)
-            if (fix == null && names.isNotEmpty()) fix = "Add a reminder time to $names."
-        }
-    }
-
-    val byDay = DayOfWeek.values().map { dow -> dow to past.filter { it.date.dayOfWeek == dow && it.planned > 0 } }
-        .filter { it.second.size >= 2 }.map { it.first to rateOf(it.second)!! }
-    if (byDay.size >= 3) {
-        val hi = byDay.maxByOrNull { it.second }!!
-        val lo = byDay.minByOrNull { it.second }!!
-        if (hi.second - lo.second >= 0.2f) {
-            val n = { d: DayOfWeek -> d.getDisplayName(JTextStyle.FULL, Locale.getDefault()) }
-            notes += Note("${n(lo.first)} is your weakest day (${pct(lo.second)}), ${n(hi.first)} your best (${pct(hi.second)}). Plan less on ${n(lo.first)}.", -1)
-            if (fix == null) fix = "Plan less on ${n(lo.first)}, it is your weakest day."
-        }
-    }
-
-    if (prevRate != null) {
-        val pts = (abs(rate - prevRate) * 100).roundToInt()
-        when {
-            rate - prevRate >= 0.05f -> notes += Note("Up $pts points on the previous $range days (${pct(prevRate)} → ${pct(rate)}). Whatever you changed, keep it.", 1)
-            prevRate - rate >= 0.05f -> {
-                notes += Note("Down $pts points on the previous $range days (${pct(prevRate)} → ${pct(rate)}). Look at the first note above for the likely cause.", -1)
-                if (fix == null) fix = "You slipped $pts points: finish one task early each day to turn it around."
-            }
-        }
-    }
-
-    val streak = state.streak(today)
-    when {
-        streak >= 3 && streak >= best -> notes += Note("Longest streak of the year: $streak days. Don't break it today.", 1)
-        streak > 0 -> notes += Note("Streak: $streak days. Your best is $best: ${best - streak + 1} more days to beat it.", 0)
-        best > 0 -> notes += Note("No active streak. Finish everything today to start a new one (best: $best days).", 0)
-    }
-    if (notes.isEmpty() || notes.all { it.tone >= 0 } && rate >= 0.85f) {
-        notes.add(0, Note("Very consistent at ${pct(rate)}. If it feels easy, add one small new habit.", 1))
-    }
-    val tip = fix ?: if (rate >= 0.85f) "Very consistent. If it feels easy, add one small new habit." else "Keep going: finish one task early each day."
-    val advice = buildAdvice(state, cur, past, rate, perTask.map { Triple(it.task, it.done, it.total) }, today)
-    return Analysis(rate, cur.map { it.rate }, best, notes.take(4), advice.firstOrNull()?.title ?: tip, advice)
+private class TaskTally(val task: Task, val done: Int, val total: Int) {
+    val rate: Float get() = done.toFloat() / total
 }
 
-private fun plural(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
+fun analyze(state: AppState, all: List<DayStat>, range: Int, today: LocalDate, lang: String): Analysis {
+    val cur = all.takeLast(range)
+    val rate = rateOf(cur)
+    val rates = cur.map { it.rate }
+    if (state.tasks.none { it.isTask } && state.history.isEmpty()) {
+        return Analysis(rate, rates, listOf(Advice(Lang.tr(lang, "Add your first task"), Lang.tr(lang, "Start with one small thing you can do today."), 0, 0f)))
+    }
+    if (rate == null) {
+        return Analysis(rate, rates, listOf(Advice(Lang.tr(lang, "Plan something for today"), Lang.tr(lang, "Start with one small thing you can do today."), 0, 0f)))
+    }
+    return Analysis(rate, rates, buildAdvice(state, all, cur, rate, range, today, lang))
+}
 
 fun buildAdvice(
-    state: AppState, cur: List<DayStat>, past: List<DayStat>, rate: Float,
-    perTask: List<Triple<Task, Int, Int>>, today: LocalDate
+    state: AppState, all: List<DayStat>, cur: List<DayStat>, rate: Float, range: Int, today: LocalDate, lang: String
 ): List<Advice> {
+    fun t(en: String, vararg args: String) = Lang.fill(lang, en, *args)
+    val past = cur.filter { it.date != today }
+    val planned = cur.sumOf { it.planned }
+    val done = cur.sumOf { it.done }
+    val tallies = state.shownTasks.filter { it.isTask }.mapNotNull { task ->
+        val days = past.filter { task.occursOn(it.date) && !state.isSkipped(task, it.date) }
+        if (days.size < 4) null else TaskTally(task, days.count { state.isDone(task, it.date) }, days.size)
+    }
     val out = mutableListOf<Advice>()
-    val plannedAll = cur.sumOf { it.planned }
-    val doneAll = cur.sumOf { it.done }
-    fun points(x: Float) = (x * 100).roundToInt().coerceAtLeast(0)
+    out += todayAdvice(state, all, today, lang)
+    out += slippingAdvice(tallies, planned, lang)
+    out += weekdayAdvice(past, planned, lang)
+    out += dayPartAdvice(tallies, planned, lang)
 
-    val todayTasks = state.tasksOn(today)
-    val left = todayTasks.count { !state.isDone(it, today) }
+    val last7 = cur.takeLast(7)
+    val before7 = cur.dropLast(7).takeLast(7)
+    val now = rateOf(last7)
+    val before = rateOf(before7)
+    if (now != null && before != null && before - now >= 0.08f) {
+        val more = (ceil(before * last7.sumOf { it.planned }).toInt() - last7.sumOf { it.done }).coerceAtLeast(1)
+        out += Advice(t("Beat last week"), t("Before: {1}, now: {2}. Do {3} more and you are ahead again.", pct(before), pct(now), "$more"), points(before - now), (before - now) + 0.05f)
+    }
+    val overdue = state.overdue(today).size
+    if (overdue > 0) {
+        out += Advice(t("Clear your backlog"), t("Overdue: {1}. Do the quickest one now, then the next.", "$overdue"), 0, 0.06f + 0.01f * overdue)
+    }
+    if (rate < 0.95f && planned > 0) {
+        val target = ((rate * 10f).toInt() + 1).let { if (it / 10f - rate < 0.04f) it + 1 else it }.coerceAtMost(10) / 10f
+        val perWeek = ceil((target * planned - done) / (range / 7f)).toInt().coerceAtLeast(1)
+        out += Advice(t("Aim for {1}", pct(target)), t("You are at {1}. Doing {2} more a week gets you there.", pct(rate), "$perWeek"), points(target - rate), 0.04f)
+    }
+    if (rate >= 0.85f) {
+        out += Advice(t("Raise the bar"), t("You finish {1} of what you plan. Add one small habit and keep going.", pct(rate)), 0, 0.03f)
+    }
+    if (out.isEmpty()) out += Advice(t("Win the first hour"), t("Do one task early today. The rest gets easier."), 0, 0f)
+    return out.sortedByDescending { it.score }.take(3)
+}
+
+private fun points(x: Float) = (x * 100).roundToInt().coerceAtLeast(0)
+
+private fun todayAdvice(state: AppState, all: List<DayStat>, today: LocalDate, lang: String): List<Advice> {
+    val list = state.tasksOn(today)
+    val left = list.count { !state.isDone(it, today) }
+    if (left == 0) return emptyList()
     val streak = state.streak(today)
-    if (left > 0 && streak >= 2) {
-        out += Advice(
-            "Keep your $streak-day streak",
-            "${plural(left, "task", "tasks")} left today. Finish ${if (left == 1) "it" else "them"} to reach ${streak + 1} days.",
-            0, 0.35f
+    if (streak >= 2) {
+        return listOf(Advice(Lang.fill(lang, "Keep your {1}-day streak", "$streak"), Lang.fill(lang, "Left today: {1}. Finish them to reach {2} days.", "$left", "${streak + 1}"), 0, 0.35f))
+    }
+    val week = all.filter { !it.date.isBefore(weekStart(today, state.weekStartDay)) }
+    val planned = week.sumOf { it.planned }
+    val rate = if (planned > 0) (week.sumOf { it.done } + left).toFloat() / planned else 1f
+    return listOf(
+        Advice(
+            Lang.fill(lang, "Finish today strong"),
+            Lang.fill(lang, "{1} of {2} done. Finish the rest and this week is at {3}.", "${list.size - left}", "${list.size}", pct(rate)), 0, 0.3f
         )
-    }
+    )
+}
 
-    val planDays = cur.filter { it.planned > 0 }
-    if (planDays.size >= 5) {
-        val avgPlanned = planDays.sumOf { it.planned }.toFloat() / planDays.size
-        val avgDone = planDays.sumOf { it.done }.toFloat() / planDays.size
-        if (avgPlanned >= 3f && rate < 0.75f) {
-            val cut = ceil(avgPlanned - avgDone).toInt().coerceIn(1, (avgPlanned - 1).toInt().coerceAtLeast(1))
-            val newRate = (avgDone / (avgPlanned - cut).coerceAtLeast(1f)).coerceAtMost(1f)
-            val gain = points(newRate - rate)
-            out += Advice(
-                "Plan ${plural(cut, "task", "tasks")} fewer a day",
-                "You plan ${fmt1(avgPlanned)} and finish ${fmt1(avgDone)}. Planning ${fmt1(avgPlanned - cut)} would put you near ${pct(newRate)}.",
-                gain, gain / 100f + 0.1f
+private fun slippingAdvice(tallies: List<TaskTally>, planned: Int, lang: String): List<Advice> {
+    if (planned == 0) return emptyList()
+    val timed = tallies.filter { it.task.time != null }
+    val timedRate = if (timed.isNotEmpty()) timed.sumOf { it.done }.toFloat() / timed.sumOf { it.total } else null
+    return tallies.filter { it.rate < 0.7f }.sortedBy { it.rate }.take(2).map { x ->
+        val share = (x.total - x.done).toFloat() / planned
+        val name = x.task.title
+        when {
+            x.done == 0 -> Advice(
+                Lang.fill(lang, "Start “{1}” today", name),
+                Lang.fill(lang, "Missed {1} times in a row. Do the smallest version: two minutes count.", "${x.total}"), points(share * 0.6f), share + 0.15f
             )
-        }
-    }
-
-    val withTime = perTask.filter { it.first.time != null }
-    val timeRate = if (withTime.isNotEmpty()) withTime.sumOf { it.second }.toFloat() / withTime.sumOf { it.third } else null
-    perTask.filter { it.second.toFloat() / it.third < 0.6f }.sortedBy { it.second.toFloat() / it.third }.take(2).forEach { (t, done, total) ->
-        val r = done.toFloat() / total
-        val missed = total - done
-        val without = if (plannedAll - total > 0) (doneAll - done).toFloat() / (plannedAll - total) else rate
-        val daily = t.repeating && ((t.unit == 0 && t.interval == 1 && t.weekdays == 0) || t.weekdays == 127)
-        val name = "“${t.title}”"
-        val a = when {
-            done == 0 && total >= 5 -> Advice(
-                "Pause or remove $name", "Not done once in its last $total days. Dropping it alone lifts you to ${pct(without)}.",
-                points(without - rate), (without - rate) + 0.2f
-            )
-            t.time == null -> Advice(
-                "Give $name a reminder time",
-                "Done $done of $total times (${pct(r)})." + if (timeRate != null && timeRate > r) " Your tasks with a time get done ${pct(timeRate)} of the time." else "",
-                points(missed.toFloat() / plannedAll * 0.5f), missed.toFloat() / plannedAll + 0.05f
-            )
-            daily -> Advice(
-                "Make $name every other day", "Done $done of $total days (${pct(r)}). Fewer days you keep beat many you miss.",
-                points(missed.toFloat() / plannedAll * 0.5f), missed.toFloat() / plannedAll
+            x.task.time == null && timedRate != null && timedRate > x.rate + 0.05f -> Advice(
+                Lang.fill(lang, "Give “{1}” a fixed time", name),
+                Lang.fill(lang, "Done {1} of {2} times. Your tasks with a time get done {3} of the time.", "${x.done}", "${x.total}", pct(timedRate)),
+                points(share * 0.6f), share + 0.05f
             )
             else -> Advice(
-                "Move $name to an easier time", "Done $done of $total times (${pct(r)}). Try a slot where your other tasks get done.",
-                points(missed.toFloat() / plannedAll * 0.4f), missed.toFloat() / plannedAll * 0.8f
+                Lang.fill(lang, "Win back “{1}”", name),
+                Lang.fill(lang, "Done {1} of {2} times. Do it next time, even a short version, and build from there.", "${x.done}", "${x.total}"),
+                points(share * 0.6f), share
             )
         }
-        out += a
     }
+}
 
+private fun weekdayAdvice(past: List<DayStat>, planned: Int, lang: String): List<Advice> {
+    if (planned == 0) return emptyList()
     val byDay = DayOfWeek.values().map { dow -> dow to past.filter { it.date.dayOfWeek == dow && it.planned > 0 } }
-        .filter { it.second.size >= 2 }.map { Triple(it.first, rateOf(it.second)!!, it.second.sumOf { d -> d.planned }) }
-    if (byDay.size >= 3) {
-        val hi = byDay.maxByOrNull { it.second }!!
-        val lo = byDay.minByOrNull { it.second }!!
-        if (hi.second - lo.second >= 0.2f && plannedAll > 0) {
-            val n = { d: DayOfWeek -> d.getDisplayName(JTextStyle.FULL, Locale.getDefault()) }
-            val gain = (hi.second - lo.second) * lo.third / plannedAll * 0.6f
-            out += Advice(
-                "Plan less on ${n(lo.first)}", "${n(lo.first)}: ${pct(lo.second)} done. ${n(hi.first)}: ${pct(hi.second)}. Move one task to a stronger day.",
-                points(gain), gain + 0.03f
-            )
-        }
-    }
-
-    fun part(h: Int) = when { h < 12 -> 0; h < 17 -> 1; else -> 2 }
-    val partNames = listOf("Morning", "Afternoon", "Evening")
-    val parts = withTime.groupBy { part(it.first.time!!.hour) }
-        .mapValues { (_, l) -> l.sumOf { it.second }.toFloat() / l.sumOf { it.third } to l.sumOf { it.third } }
-        .filter { it.value.second >= 6 }
-    if (parts.size >= 2) {
-        val best = parts.maxByOrNull { it.value.first }!!
-        val worst = parts.minByOrNull { it.value.first }!!
-        if (best.value.first - worst.value.first >= 0.2f && plannedAll > 0) {
-            val gain = (best.value.first - worst.value.first) * worst.value.second / plannedAll * 0.5f
-            out += Advice(
-                "Shift ${partNames[worst.key].lowercase()} tasks to the ${partNames[best.key].lowercase()}",
-                "${partNames[worst.key]} tasks: ${pct(worst.value.first)} done. ${partNames[best.key]}: ${pct(best.value.first)}.",
-                points(gain), gain + 0.02f
-            )
-        }
-    }
-
-    val last7 = rateOf(cur.takeLast(7))
-    val prev7 = rateOf(cur.dropLast(7).takeLast(7))
-    if (last7 != null && prev7 != null && prev7 - last7 >= 0.15f) {
-        out += Advice(
-            "Get back on track this week", "This week ${pct(last7)}, the week before ${pct(prev7)}. Start each day with your easiest task.",
-            0, (prev7 - last7) * 0.5f
+        .filter { it.second.size >= 2 }.mapNotNull { (dow, days) -> rateOf(days)?.let { Triple(dow, it, days) } }
+    if (byDay.size < 3) return emptyList()
+    val hi = byDay.maxByOrNull { it.second } ?: return emptyList()
+    val lo = byDay.minByOrNull { it.second } ?: return emptyList()
+    if (hi.second - lo.second < 0.2f) return emptyList()
+    fun name(d: DayOfWeek) = d.getDisplayName(JTextStyle.FULL, Locale.getDefault()).replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    val loPlanned = lo.third.sumOf { it.planned }
+    val more = ceil((hi.second - lo.second) * loPlanned / lo.third.size).toInt().coerceAtLeast(1)
+    val gain = (hi.second - lo.second) * loPlanned / planned * 0.6f
+    return listOf(
+        Advice(
+            Lang.fill(lang, "Make it count: {1}", name(lo.first)),
+            Lang.fill(lang, "{1}: {2}, {3}: {4}. Do {5} more on that day to close the gap.", name(lo.first), pct(lo.second), name(hi.first), pct(hi.second), "$more"),
+            points(gain), gain + 0.03f
         )
-    }
+    )
+}
 
-    val overdue = state.overdue(today).size
-    if (overdue >= 3) {
-        out += Advice("Clear $overdue overdue tasks", "Move them to a new day or dismiss them so today stays clear.", 0, 0.04f)
-    }
-
-    if (out.isEmpty()) {
-        out += if (rate >= 0.85f) Advice("Ready for one more habit", "You finish ${pct(rate)} of what you plan. Add one small daily task.", 0, 0f)
-        else Advice("Finish one task early each day", "Starting the day with a quick win makes the rest easier.", 0, 0f)
-    }
-    return out.sortedByDescending { it.score }.take(3)
+private fun dayPartAdvice(tallies: List<TaskTally>, planned: Int, lang: String): List<Advice> {
+    val parts = tallies.filter { it.task.time != null }
+        .groupBy { x -> (x.task.time?.hour ?: 0).let { h -> if (h < 12) 0 else if (h < 17) 1 else 2 } }
+        .mapValues { (_, l) -> l.sumOf { it.done }.toFloat() / l.sumOf { it.total } to l.sumOf { it.total } }
+        .filter { it.value.second >= 6 }
+    if (parts.size < 2 || planned == 0) return emptyList()
+    val best = parts.maxByOrNull { it.value.first } ?: return emptyList()
+    val worst = parts.minByOrNull { it.value.first } ?: return emptyList()
+    val gap = best.value.first - worst.value.first
+    if (gap < 0.2f) return emptyList()
+    val gain = gap * worst.value.second / planned * 0.5f
+    val title = listOf("Push harder in the morning", "Push harder in the afternoon", "Push harder in the evening")[worst.key]
+    return listOf(
+        Advice(
+            Lang.fill(lang, title),
+            Lang.fill(lang, "{1} done then, {2} at your best time of day. Start the first one right away.", pct(worst.value.first), pct(best.value.first)),
+            points(gain), gain + 0.02f
+        )
+    )
 }
 
 @Composable
@@ -410,7 +338,7 @@ fun AdviceList(advice: List<Advice>) {
         Spacer(Modifier.height(if (i == 0) 12.dp else 16.dp))
         Row(verticalAlignment = Alignment.Top) {
             Box(
-                Modifier.size(26.dp).clip(CircleShape).background(cs.primary.copy(alpha = if (isDarkUi()) 0.2f else 0.1f)),
+                Modifier.size(26.dp).clip(CircleShape).glassBox(CircleShape, cs.primary.copy(alpha = if (isDarkUi()) 0.2f else 0.1f), accent = true),
                 contentAlignment = Alignment.Center
             ) { Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = cs.primary) }
             Spacer(Modifier.width(12.dp))
@@ -423,7 +351,7 @@ fun AdviceList(advice: List<Advice>) {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "+${ad.gain}%", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = GREEN,
-                    modifier = Modifier.clip(RShape(10.dp)).background(GREEN.copy(alpha = 0.13f)).padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.clip(RShape(10.dp)).glassBox(RShape(10.dp), GREEN.copy(alpha = 0.13f), accent = true).padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
@@ -437,7 +365,14 @@ fun InsightsScreen(state: AppState, onClose: () -> Unit, onSwipeHintSeen: () -> 
     var range by remember { mutableStateOf(30) }
     var pickedId by remember { mutableStateOf<String?>(null) }
     val all = remember(state) { computeStats(state, today, 365) }
-    val a = remember(state, range) { analyze(state, all, range, today) }
+    val lang = LocalLang.current
+    val a = remember(state, range, lang) { analyze(state, all, range, today, lang) }
+    val backdrop = rememberBackdrop()
+    val details by produceState(emptyMap<String, TaskDetail>(), state, today) {
+        value = withContext(Dispatchers.Default) {
+            state.shownTasks.filter { it.repeating && it.isTask }.associate { it.id to taskDetail(state, it, today) }
+        }
+    }
     val streak = state.streak(today)
     val week = state.rateBetween(weekStart(today, state.weekStartDay), today)
     val ranges = listOf(7, 30, 90)
@@ -475,21 +410,28 @@ fun InsightsScreen(state: AppState, onClose: () -> Unit, onSwipeHintSeen: () -> 
         if (pager.isScrollInProgress && needHint) { showHint = false; onSwipeHintSeen() }
     }
 
+    val haptics = rememberHaptics()
+    var jumping by remember { mutableStateOf(false) }
+    LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.drop(1).collect { if (!jumping) haptics.step() } }
+    val openPage: (Int) -> Unit = { i ->
+        if (needHint) { showHint = false; onSwipeHintSeen() }
+        scope.launch {
+            jumping = true
+            try { pager.animateScrollToPage(i) } finally { jumping = false }
+        }
+    }
     LargeTitleScaffold(tx("Insights"), modifier, onBack = onClose) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().rubberBand(vertical = false), beyondViewportPageCount = 1) { page ->
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().backdropSource(backdrop).rubberBand(vertical = false), beyondViewportPageCount = 1) { page ->
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp).padding(top = 6.dp)
                         .padding(bottom = bottomSpace(100.dp))
                 ) {
                     if (page == 0) {
-                        MinimalOverview(a, range, ranges, { range = it }, streak, week, swipeRange) {
-                            if (needHint) { showHint = false; onSwipeHintSeen() }
-                            scope.launch { pager.animateScrollToPage(1) }
-                        }
+                        MinimalOverview(a, range, ranges, { range = it }, streak, week, swipeRange) { openPage(1) }
                     } else {
-                        val tasks = state.tasks.filter { it.repeating && it.isTask }
+                        val tasks = state.shownTasks.filter { it.repeating && it.isTask }
                         if (tasks.isEmpty()) {
                             Text(
                                 "Add a repeating task first. Its stats will show up here.",
@@ -497,25 +439,9 @@ fun InsightsScreen(state: AppState, onClose: () -> Unit, onSwipeHintSeen: () -> 
                             )
                         } else {
                             val task = tasks.find { it.id == pickedId } ?: tasks.first()
-                            MenuButton(
-                                task.title, fill = true,
-                                leading = { Box(Modifier.size(12.dp).clip(CircleShape).background(task.color?.let { Color(it) } ?: cs.primary)) }
-                            ) { close ->
-                                tasks.forEach { t2 ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(t2.title, color = if (t2.id == task.id) cs.primary else cs.onSurface)
-                                                Text(t2.repeatLabel(), fontSize = 12.sp, color = cs.onSurfaceVariant)
-                                            }
-                                        },
-                                        leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(t2.color?.let { Color(it) } ?: cs.primary)) },
-                                        onClick = { pickedId = t2.id; close() }
-                                    )
-                                }
-                            }
+                            TaskSelector(details, tasks, task) { pickedId = it.id }
                             Spacer(Modifier.height(12.dp))
-                            TaskStatsContent(state, task, today)
+                            TaskStatsContent(state, task, today, details[task.id])
                         }
                     }
                 }
@@ -523,15 +449,130 @@ fun InsightsScreen(state: AppState, onClose: () -> Unit, onSwipeHintSeen: () -> 
             SwipeHint(showHint, tx("Swipe to switch"), Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
             AutoHidePill(
                 labels = listOf(tx("Overview"), tx("Per task")), pager = pager, springy = LocalSpringy.current,
-                onSelect = { i ->
-                    if (needHint) { showHint = false; onSwipeHintSeen() }
-                    scope.launch { pager.animateScrollToPage(i) }
-                },
-                forceVisible = showHint, startVisible = true,
+                onSelect = openPage, forceVisible = showHint, startVisible = true, backdrop = backdrop,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp)
             )
         }
     }
+}
+
+@Composable
+private fun TaskSelector(details: Map<String, TaskDetail>, tasks: List<Task>, task: Task, onPick: (Task) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (open) 180f else 0f, fluid(0.4f, 0.2f), label = "taskArrow")
+    val haptics = rememberHaptics()
+    val scope = rememberCoroutineScope()
+    val pull = remember { Animatable(0f) }
+    val list by rememberUpdatedState(tasks)
+    val shown by rememberUpdatedState(task)
+    val pick by rememberUpdatedState(onPick)
+    val swipe = Modifier.pointerInput(Unit) {
+        var total = 0f
+        fun finish() {
+            val step = when { total < -48.dp.toPx() -> 1; total > 48.dp.toPx() -> -1; else -> 0 }
+            val next = list.getOrNull(list.indexOfFirst { it.id == shown.id } + step)
+            if (step != 0 && next != null) { haptics.confirm(); pick(next) }
+            scope.launch { pull.animateTo(0f, fluid(0.4f, 0.12f)) }
+        }
+        detectHorizontalDragGestures(
+            onDragStart = { total = 0f }, onDragEnd = { finish() }, onDragCancel = { total = 0f; finish() },
+            onHorizontalDrag = { change, dx ->
+                change.consume()
+                total += dx
+                scope.launch { pull.snapTo(total * 0.4f) }
+            }
+        )
+    }
+    val springy = LocalSpringy.current
+    val accent = taskColor(task) ?: cs.primary
+    val percent = details[task.id]?.stats?.percent ?: 0
+    Column(
+        Modifier.fillMaxWidth().dropShadow(CardShape, cardColor()).clip(CardShape).glassBox(CardShape, cardColor())
+    ) {
+        Row(
+            Modifier.fillMaxWidth().then(swipe).springClick(CardShape, 0.98f) { haptics.tick(); open = !open }
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ProgressRing(percent / 100f, accent, Modifier.size(46.dp), stroke = 5.dp) {
+                Text("$percent", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(tx("Selected task"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant)
+                Spacer(Modifier.height(1.dp))
+                AnimatedContent(
+                    targetState = task, contentKey = { it.id }, label = "selectedTask",
+                    modifier = Modifier.graphicsLayer { translationX = pull.value },
+                    transitionSpec = {
+                        val dir = if (tasks.indexOfFirst { it.id == targetState.id } >= tasks.indexOfFirst { it.id == initialState.id }) 1 else -1
+                        (slideInHorizontally(fluidOffset(0.44f, 0.1f)) { it * dir / 3 } + fadeIn(fluid(0.3f))) togetherWith
+                            (slideOutHorizontally(fluidOffset(0.4f)) { -it * dir / 3 } + fadeOut(fluid(0.18f))) using
+                            SizeTransform(clip = false) { _, _ -> fluidSize(0.4f) }
+                    }
+                ) { t ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(t.title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.repeatLabel(), fontSize = 13.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Chevron(Modifier.graphicsLayer { rotationZ = turn }, color = cs.onSurfaceVariant, down = true)
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = if (springy) expandVertically(fluidSize(0.36f), expandFrom = Alignment.Top) + fadeIn(fluid(0.26f)) else fadeIn(tween(120)),
+            exit = if (springy) shrinkVertically(fluidSize(0.32f), shrinkTowards = Alignment.Top) + fadeOut(fluid(0.16f)) else fadeOut(tween(120))
+        ) {
+            Column(Modifier.padding(bottom = 10.dp)) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(0.6.dp).background(cs.outline))
+                Spacer(Modifier.height(8.dp))
+                tasks.forEach { other ->
+                    TaskOption(other, details[other.id]?.stats?.percent ?: 0, other.id == task.id) { haptics.tick(); onPick(other); open = false }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskOption(task: Task, percent: Int, on: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val accent = taskColor(task) ?: cs.primary
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)
+            .then(if (on) Modifier.softShadow(shape, 5.dp) else Modifier)
+            .springClick(shape, 0.98f, onClick = onClick)
+            .then(if (on) Modifier.glassBox(shape, optionColor(), accent = true) else Modifier)
+            .heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ProgressRing(percent / 100f, accent, Modifier.size(38.dp), stroke = 4.dp) {
+            Text("$percent", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                task.title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = cs.onSurface,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(task.repeatLabel(), fontSize = 13.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (on) {
+            Spacer(Modifier.width(10.dp))
+            Icon(Icons.Default.Check, null, tint = cs.primary, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun optionColor(): Color {
+    val cs = MaterialTheme.colorScheme
+    return if (isDarkUi()) cs.onSurface.copy(alpha = 0.1f).compositeOver(cs.surface) else cs.surface
 }
 
 @Composable
@@ -540,11 +581,12 @@ fun DayBars(rates: List<Float?>, modifier: Modifier, minimal: Boolean = false) {
     val grid = cs.outline.copy(alpha = 0.35f)
     val stub = cs.outline.copy(alpha = 0.5f)
     val partial = cs.onBackground.copy(alpha = 0.75f)
+    val look = glassLook()
     val springy = LocalSpringy.current
     val grow = remember { Animatable(0f) }
     LaunchedEffect(rates) {
         grow.snapTo(if (springy) 0f else 1f)
-        grow.animateTo(1f, if (springy) spring(dampingRatio = 0.7f, stiffness = 120f) else snap())
+        grow.animateTo(1f, if (springy) spring(dampingRatio = 0.7f, stiffness = 260f) else snap())
     }
     Canvas(modifier) {
         val n = rates.size.coerceAtLeast(1)
@@ -570,7 +612,9 @@ fun DayBars(rates: List<Float?>, modifier: Modifier, minimal: Boolean = false) {
                 val c = if (minimal) {
                     if (i == lastIndex) cs.primary else cs.onSurface.copy(alpha = 0.1f + 0.38f * r)
                 } else when { r >= 0.999f -> GREEN; r > 0f -> partial; else -> RED.copy(alpha = 0.8f) }
-                drawRoundRect(c, Offset(x, size.height - h), Size(bw, h), CornerRadius(min(bw / 2f, 4.dp.toPx())))
+                val corner = min(bw / 2f, 4.dp.toPx())
+                if (minimal) drawGlass(look, c, Offset(x, size.height - h), Size(bw, h), corner, accent = i == lastIndex)
+                else drawRoundRect(c, Offset(x, size.height - h), Size(bw, h), CornerRadius(corner))
             }
         }
         if (!minimal && pts.size >= 2) {
@@ -606,11 +650,11 @@ fun MinimalOverview(
     streak: Int, week: Float?, swipe: Modifier, onPerTask: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().then(swipe)) {
-        Segmented(ranges.map { "$it ${tx("days")}" }, ranges.indexOf(range).coerceAtLeast(0), { onRange(ranges[it]) })
+    Column(Modifier.fillMaxWidth()) {
+        Segmented(ranges.map { "$it ${tx("days")}" }, ranges.indexOf(range).coerceAtLeast(0), { onRange(ranges[it]) }, live = true)
 
         Spacer(Modifier.height(12.dp))
-        Card {
+        Card(swipe) {
             Column(Modifier.padding(20.dp)) {
                 Eyebrow(tx("Completion"))
                 Spacer(Modifier.height(4.dp))
@@ -639,10 +683,7 @@ fun MinimalOverview(
         Card {
             Column(Modifier.padding(20.dp)) {
                 Eyebrow(tx("To improve"))
-                if (a.advice.isEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(a.tip, fontSize = 15.sp, lineHeight = 22.sp)
-                } else AdviceList(a.advice)
+                AdviceList(a.advice)
             }
         }
 
@@ -670,40 +711,95 @@ fun TaskDetailScreen(state: AppState, taskId: String, onClose: () -> Unit, modif
     }
 }
 
+private const val HEAT_WEEKS = 20
+
+class TaskDetail(val stats: TaskStats, val cells: IntArray, val note: String)
+
+private fun taskDetail(state: AppState, task: Task, today: LocalDate): TaskDetail {
+    val stats = state.taskStats(task, today)
+    return TaskDetail(stats, heatCells(state, task, today), taskNote(state, task, today, stats))
+}
+
+private fun heatCells(state: AppState, task: Task, today: LocalDate): IntArray {
+    val start = weekStart(today, state.weekStartDay).minusWeeks((HEAT_WEEKS - 1).toLong())
+    return IntArray(HEAT_WEEKS * 7) { idx ->
+        val day = start.plusDays(idx.toLong())
+        when {
+            day.isAfter(today) -> 0
+            !task.occursOn(day) -> 0
+            state.isSkipped(task, day) -> 1
+            state.isDone(task, day) -> 2
+            day == today -> 4
+            else -> 3
+        }
+    }
+}
+
 @Composable
-fun TaskStatsContent(state: AppState, task: Task, today: LocalDate) {
+private fun RollNumber(value: Int, suffix: String = "", fontSize: TextUnit = 40.sp) {
+    val springy = LocalSpringy.current
+    val shown by animateIntAsState(value, if (springy) spring(dampingRatio = 1f, stiffness = 400f) else snap(), label = "roll")
+    Text("$shown$suffix", fontSize = fontSize, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+}
+
+@Composable
+private fun RollCard(label: String, value: Int, modifier: Modifier = Modifier) {
+    Card(modifier) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+            Eyebrow(label)
+            Spacer(Modifier.height(8.dp))
+            RollNumber(value)
+        }
+    }
+}
+
+@Composable
+fun TaskStatsContent(state: AppState, task: Task, today: LocalDate, ready: TaskDetail? = null) {
     val cs = MaterialTheme.colorScheme
-    val st = remember(state, task) { state.taskStats(task, today) }
+    val detail = ready ?: remember(state, task, today) { taskDetail(state, task, today) }
+    val st = detail.stats
+    val accent = taskColor(task) ?: cs.primary
     Column {
         Card {
-            Column(Modifier.padding(20.dp)) {
-                Eyebrow(tx("Completion"))
-                SwapText("${st.percent}%", fontSize = 56.sp, fontWeight = FontWeight.SemiBold)
-                Text("${st.done} ${tx("out of")} ${st.total} ${tx("days")}", fontSize = 13.sp, color = cs.onSurfaceVariant)
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Eyebrow(tx("Completion"))
+                    RollNumber(st.percent, "%", 56.sp)
+                    Text("${st.done} ${tx("out of")} ${st.total} ${tx("days")}", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                }
+                ProgressRing(st.percent / 100f, accent, Modifier.size(84.dp), stroke = 9.dp)
             }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatCard(tx("Streak"), "${st.current}", Modifier.weight(1f))
-            StatCard(tx("Finished"), "${st.done}", Modifier.weight(1f))
+            RollCard(tx("Streak"), st.current, Modifier.weight(1f))
+            RollCard(tx("Finished"), st.done, Modifier.weight(1f))
         }
         Spacer(Modifier.height(12.dp))
         Card {
             Column(Modifier.padding(20.dp)) {
                 Eyebrow(tx("Last 20 weeks"))
                 Spacer(Modifier.height(14.dp))
-                Heatmap(state, task, today, Modifier.fillMaxWidth().aspectRatio(20f / 7f))
+                Heatmap(detail.cells, Modifier.fillMaxWidth().aspectRatio(20f / 7f))
             }
         }
         Spacer(Modifier.height(12.dp))
         Card {
-            Column(Modifier.padding(20.dp)) {
-                Eyebrow(tx("Notes"))
-                Spacer(Modifier.height(8.dp))
-                Text(taskNote(state, task, today, st), fontSize = 16.sp, lineHeight = 23.sp)
-                if (task.description.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(task.description, fontSize = 15.sp, lineHeight = 21.sp, color = cs.onSurfaceVariant)
+            AnimatedContent(
+                targetState = task to detail, contentKey = { it.first.id }, label = "taskNote",
+                transitionSpec = {
+                    (fadeIn(fluid(0.4f)) + slideInVertically(fluidOffset(0.44f)) { it / 8 }) togetherWith fadeOut(fluid(0.16f)) using
+                        SizeTransform(clip = true) { _, _ -> fluidSize(0.44f) }
+                }
+            ) { (t, info) ->
+                Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                    Eyebrow(tx("Notes"))
+                    Spacer(Modifier.height(8.dp))
+                    Text(info.note, fontSize = 16.sp, lineHeight = 23.sp)
+                    if (t.description.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(t.description, fontSize = 15.sp, lineHeight = 21.sp, color = cs.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -736,40 +832,42 @@ private fun taskNote(state: AppState, task: Task, today: LocalDate, st: TaskStat
 }
 
 @Composable
-private fun Heatmap(state: AppState, task: Task, today: LocalDate, modifier: Modifier) {
+private fun Heatmap(cells: IntArray, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
-    val weeks = 20
-    val start = weekStart(today, state.weekStartDay).minusWeeks((weeks - 1).toLong())
-    val cells = remember(state, task, today) {
-        IntArray(weeks * 7) { idx ->
-            val c = idx / 7
-            val r = idx % 7
-            val day = start.plusDays((c * 7 + r).toLong())
-            when {
-                day.isAfter(today) -> 0
-                !task.occursOn(day) -> 0
-                state.isSkipped(task, day) -> 1
-                state.isDone(task, day) -> 2
-                day == today -> 4
-                else -> 3
-            }
-        }
-    }
+    val springy = LocalSpringy.current
+    val look = glassLook()
     val faint = cs.onSurface.copy(alpha = 0.06f)
     val zero = cs.onSurfaceVariant.copy(alpha = 0.4f)
-    val full = GREEN
     val ring = cs.primary
+    var before by remember { mutableStateOf(cells) }
+    var after by remember { mutableStateOf(cells) }
+    val wave = remember { Animatable(1f) }
+    LaunchedEffect(cells) {
+        if (cells === after) return@LaunchedEffect
+        before = after
+        after = cells
+        if (springy) {
+            wave.snapTo(0f)
+            wave.animateTo(1f, tween(620, easing = LinearOutSlowInEasing))
+        } else wave.snapTo(1f)
+    }
+    fun paint(kind: Int) = when (kind) { 2 -> GREEN; 3 -> zero; else -> faint }
     Canvas(modifier) {
         val gap = 3.dp.toPx()
-        val cell = (size.width - gap * (weeks - 1)) / weeks
-        for (c in 0 until weeks) {
+        val cell = (size.width - gap * (HEAT_WEEKS - 1)) / HEAT_WEEKS
+        val radius = cell * 0.28f
+        for (c in 0 until HEAT_WEEKS) {
+            val t = ((wave.value * 1.6f) - 0.6f * c / HEAT_WEEKS).coerceIn(0f, 1f)
             for (r in 0 until 7) {
-                val x = c * (cell + gap)
-                val y = r * (cell + gap)
-                val kind = cells[c * 7 + r]
-                val color = when (kind) { 2 -> full; 3 -> zero; else -> faint }
-                drawRoundRect(color, Offset(x, y), Size(cell, cell), CornerRadius(cell * 0.28f))
-                if (kind == 4) drawRoundRect(ring, Offset(x, y), Size(cell, cell), CornerRadius(cell * 0.28f), style = Stroke(1.5.dp.toPx()))
+                val i = c * 7 + r
+                val changed = before[i] != after[i] && t < 1f
+                val dip = if (changed) 1f - 0.35f * (1f - abs(2f * t - 1f)) else 1f
+                val side = cell * dip
+                val at = Offset(c * (cell + gap) + (cell - side) / 2f, r * (cell + gap) + (cell - side) / 2f)
+                val color = if (changed) lerp(paint(before[i]), paint(after[i]), t) else paint(after[i])
+                if (after[i] == 2 && !changed) drawGlass(look, color, at, Size(side, side), radius, accent = true)
+                else drawRoundRect(color, at, Size(side, side), CornerRadius(radius))
+                if (after[i] == 4) drawRoundRect(ring.copy(alpha = t), at, Size(side, side), CornerRadius(radius), style = Stroke(1.5.dp.toPx()))
             }
         }
     }
@@ -782,14 +880,13 @@ fun SettingsPage(
     state: AppState, tick: Int, vm: TrackerViewModel,
     onImport: () -> Unit, onExport: () -> Unit,
     onRepeating: () -> Unit,
-    onLanguage: () -> Unit, onHolidays: () -> Unit, modifier: Modifier = Modifier
+    onLanguage: () -> Unit, onHolidays: () -> Unit, onCalendars: () -> Unit, modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     var confirmReset by remember { mutableStateOf(false) }
     val exact = remember(tick) { Reminders.canExact(ctx) }
     val themeNames = listOf(tx("System"), tx("Light"), tx("Dark"), tx("Black"))
-    val blurNames = listOf(tx("Off"), tx("Light"), tx("Strong"))
     val langCode = Lang.resolve(state.language)
     val version = remember {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: ""
@@ -815,11 +912,7 @@ fun SettingsPage(
             SettingRow(tx("Animations"), tx("Springy, fluid motion")) {
                 SSwitch(checked = state.springy, onCheckedChange = { vm.setSpringy(it) })
             }
-            SettingRow(tx("Blur"), tx("Blurs the screen behind sheets and screens")) {
-                MenuButton(blurNames[state.blurMode]) { close ->
-                    blurNames.forEachIndexed { i, n -> MenuItem(n, i == state.blurMode) { vm.setBlur(i); close() } }
-                }
-            }
+            GlassPicker(state.glass) { vm.setGlass(it) }
         }
 
         GroupLabel(tx("Language & holidays"))
@@ -865,14 +958,18 @@ fun SettingsPage(
 
         GroupLabel(tx("Calendar"))
         CardGroup {
-            SettingRow(tx("Week starts on"), tx("First day in calendar and charts")) {
-                MenuButton(DayOfWeek.of(state.weekStartDay).getDisplayName(JTextStyle.FULL, Locale.getDefault())) { close ->
-                    DayOfWeek.values().forEach { d ->
-                        MenuItem(d.getDisplayName(JTextStyle.FULL, Locale.getDefault()), d.value == state.weekStartDay) {
-                            vm.setWeekStart(d.value); close()
-                        }
-                    }
-                }
+            SettingRow(tx("Calendars"), tx("Show, hide, add, remove and back up"), onClick = onCalendars) {
+                Value("${state.calendars.count { it.visible }} / ${state.calendars.size}")
+            }
+            Column(Modifier.padding(16.dp)) {
+                Text(tx("Week starts on"), fontSize = 16.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(tx("First day in calendar and charts"), fontSize = 13.sp, color = cs.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                Segmented(
+                    DayOfWeek.values().map { it.getDisplayName(JTextStyle.SHORT, Locale.getDefault()).trimEnd('.') },
+                    state.weekStartDay - 1, { vm.setWeekStart(it + 1) }
+                )
             }
         }
 
@@ -909,17 +1006,32 @@ private fun AccentPicker(selected: Int, onPick: (Int) -> Unit) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val dark = cs.background.luminance() < 0.5f
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    val haptics = rememberHaptics()
+    var hover by remember { mutableIntStateOf(-1) }
+    val pick by rememberUpdatedState(onPick)
+    LaunchedEffect(selected) { hover = -1 }
+    Row(
+        Modifier.fillMaxWidth().slideSelect(
+            Unit, onHold = {},
+            onMove = { x ->
+                val i = (x / size.width * ACCENT_COUNT).toInt().coerceIn(0, ACCENT_COUNT - 1)
+                if (i != hover) { hover = i; haptics.step() }
+            },
+            onEnd = { if (hover >= 0) pick(hover) }
+        ),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
         (0 until ACCENT_COUNT).forEach { i ->
             val c = accentColor(ctx, i, dark)
-            val on = i == selected
+            val on = i == if (hover >= 0) hover else selected
             val ring by animateDpAsState(if (on) 2.dp else 0.dp, spring(dampingRatio = 0.8f, stiffness = 600f), label = "accentRing")
             Box(
                 Modifier.size(38.dp).then(if (ring > 0.dp) Modifier.border(ring, c, CircleShape) else Modifier).padding(4.dp)
                     .springClick(CircleShape, 0.85f) { onPick(i) }
-                    .background(
-                        if (i == 0) Brush.sweepGradient(listOf(c, Color(0xFF1FB8B0), Color(0xFFFF8A34), Color(0xFFF0386B), c))
-                        else Brush.linearGradient(listOf(c, c))
+                    .then(
+                        if (i == 0) Modifier.background(Brush.sweepGradient(listOf(c, Color(0xFF1FB8B0), Color(0xFFFF8A34), Color(0xFFF0386B), c)))
+                            .glassBox(CircleShape, Color.White.copy(alpha = 0.02f), accent = true)
+                        else Modifier.glassBox(CircleShape, c, accent = true)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -939,6 +1051,7 @@ private fun AccentPicker(selected: Int, onPick: (Int) -> Unit) {
 fun MenuItem(label: String, selected: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     DropdownMenuItem(
+        modifier = Modifier.menuPick(selected),
         text = { Text(label, color = if (selected) cs.primary else cs.onSurface, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal) },
         trailingIcon = if (selected) ({ Icon(Icons.Default.Check, null, tint = cs.primary, modifier = Modifier.size(18.dp)) }) else null,
         onClick = onClick
@@ -949,25 +1062,25 @@ fun MenuItem(label: String, selected: Boolean, onClick: () -> Unit) {
 fun SettingsScreen(
     state: AppState, tick: Int, vm: TrackerViewModel, onClose: () -> Unit,
     onImport: () -> Unit, onExport: () -> Unit, onRepeating: () -> Unit,
-    onLanguage: () -> Unit, onHolidays: () -> Unit, modifier: Modifier = Modifier
+    onLanguage: () -> Unit, onHolidays: () -> Unit, onCalendars: () -> Unit, modifier: Modifier = Modifier
 ) {
     LargeTitleScaffold(tx("Settings"), modifier, onBack = onClose) {
         SettingsPage(
-            state, tick, vm, onImport, onExport, onRepeating, onLanguage, onHolidays,
+            state, tick, vm, onImport, onExport, onRepeating, onLanguage, onHolidays, onCalendars,
             modifier = Modifier.weight(1f)
         )
     }
 }
 
 @Composable
-fun Value(text: String) {
+fun Value(text: String, down: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (text.isNotEmpty()) {
             Text(text, fontSize = 14.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
             Spacer(Modifier.width(4.dp))
         }
-        Chevron()
+        Chevron(down = down)
     }
 }
 
@@ -998,6 +1111,157 @@ fun SettingRow(title: String, subtitle: String, onClick: (() -> Unit)? = null, t
     }
 }
 
+// ═══════════════ CalendarsScreen ═══════════════
+
+@Composable
+fun CalendarsScreen(
+    state: AppState, vm: TrackerViewModel, onClose: () -> Unit, onBackup: (CalendarInfo) -> Unit,
+    onBackupAll: () -> Unit, onRestore: () -> Unit, onDelete: (CalendarInfo, Boolean) -> Unit, modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = rememberHaptics()
+    var editing by remember { mutableStateOf<CalendarInfo?>(null) }
+    var deleting by remember { mutableStateOf<CalendarInfo?>(null) }
+    val counts = remember(state) { state.tasks.groupingBy { state.calendarOf(it).id }.eachCount() }
+    LargeTitleScaffold(tx("Calendars"), modifier, subtitle = tx("Tap one to show or hide it"), onBack = onClose) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = bottomSpace(32.dp))
+        ) {
+            GroupLabel(tx("My calendars"), Modifier.padding(top = 0.dp))
+            CardGroup(inset = 56.dp) {
+                state.calendars.forEach { c ->
+                    key(c.id) {
+                        CalendarRow(
+                            calendarName(c), calendarColor(c), "${tx("Items")}: ${counts[c.id] ?: 0}", c.visible,
+                            onToggle = { haptics.toggle(!c.visible); vm.toggleCalendar(c.id) }
+                        ) { close ->
+                            MenuItem(tx("Edit"), false) { close(); editing = c }
+                            MenuItem(tx("Back up"), false) { close(); onBackup(c) }
+                            if (!c.builtIn) DropdownMenuItem(
+                                text = { Text(tx("Delete"), color = RED) }, onClick = { close(); deleting = c }
+                            )
+                        }
+                    }
+                }
+                CalendarRow(
+                    tx("Holidays"), RED, if (state.country == "AUTO") tx("Automatic") else Holidays.countryName(state.country),
+                    state.showHolidays, onToggle = { haptics.toggle(!state.showHolidays); vm.setShowHolidays(!state.showHolidays) }
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Card(onClick = { editing = CalendarInfo(java.util.UUID.randomUUID().toString(), color = nextCalendarColor(state)) }) {
+                Text(
+                    tx("New calendar"), color = cs.primary, fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
+                )
+            }
+            GroupLabel(tx("Backup"))
+            CardGroup {
+                SettingRow(tx("Back up everything"), tx("Save tasks, history and settings"), onClick = onBackupAll) { Value("") }
+                SettingRow(tx("Restore from a file"), tx("Adds the calendars and items from a backup"), onClick = onRestore) { Value("") }
+            }
+            Text(
+                tx("Hidden calendars don't count toward your score. Their reminders still arrive."), fontSize = 13.sp, lineHeight = 18.sp,
+                color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+            )
+        }
+    }
+    editing?.let { c ->
+        CalendarEditDialog(c, isNew = state.calendars.none { it.id == c.id }, onDismiss = { editing = null }) { vm.saveCalendar(it); editing = null }
+    }
+    deleting?.let { c ->
+        val n = counts[c.id] ?: 0
+        if (n == 0) CDialog(
+            title = tx("Delete calendar?"), text = "“${calendarName(c)}”", confirm = tx("Delete"), destructive = true,
+            onConfirm = { deleting = null; onDelete(c, true) }, onDismiss = { deleting = null }
+        ) else CDialog(
+            title = tx("Delete calendar?"), text = "“${calendarName(c)}” · ${tx("Items")}: $n\n${tx("Keep the items in Personal, or delete them too?")}",
+            confirm = tx("Delete all"), destructive = true, dismiss = tx("Keep items"),
+            onConfirm = { deleting = null; onDelete(c, false) },
+            onDismissButton = { deleting = null; onDelete(c, true) }, onDismiss = { deleting = null }
+        )
+    }
+}
+
+private fun nextCalendarColor(state: AppState): Int {
+    val used = state.calendars.mapNotNull { it.color }.toSet()
+    return (TASK_COLORS.dropLast(1).reversed().firstOrNull { it.toArgb() !in used } ?: TASK_COLORS.first()).toArgb()
+}
+
+@Composable
+private fun CalendarRow(
+    name: String, color: Color, sub: String, on: Boolean, onToggle: () -> Unit,
+    menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit)? = null
+) {
+    val cs = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().springClick(RectangleShape, 0.99f, onClick = onToggle).heightIn(min = 60.dp)
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SCheck(on, color)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) cs.onSurface else cs.onSurfaceVariant)
+            Text(sub, fontSize = 13.sp, color = cs.onSurfaceVariant)
+        }
+        if (menu != null) Box {
+            SIconButton(onClick = { open = true }) { MoreIcon(cs.onSurfaceVariant) }
+            SMenu(open, { open = false }) { menu { open = false } }
+        }
+    }
+}
+
+@Composable
+private fun CalendarEditDialog(c: CalendarInfo, isNew: Boolean, onDismiss: () -> Unit, onSave: (CalendarInfo) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val shownName = if (isNew) "" else calendarName(c)
+    var name by remember { mutableStateOf(shownName) }
+    var color by remember { mutableStateOf(c.color) }
+    var custom by remember { mutableStateOf(false) }
+    val presets = TASK_COLORS.map { it.toArgb() }
+    PopDialog(onDismiss) { closeThen ->
+        DialogTitle(if (isNew) tx("New calendar") else tx("Edit calendar"))
+        Spacer(Modifier.height(18.dp))
+        BasicTextField(
+            value = name, onValueChange = { name = it.take(40) }, singleLine = true,
+            textStyle = TextStyle(color = cs.onSurface, fontSize = 17.sp), cursorBrush = SolidColor(cs.primary),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RShape(24.dp)).background(cs.onSurface.copy(alpha = 0.06f))
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (name.isEmpty()) Text(tx("Calendar name"), fontSize = 17.sp, color = cs.onSurfaceVariant)
+                    inner()
+                }
+            }
+        )
+        Spacer(Modifier.height(16.dp))
+        (listOf<Color?>(null) + TASK_COLORS).chunked(5).forEachIndexed { i, row ->
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { x -> ColorDot(x, if (x == null) color == null else color == x.toArgb()) { color = x?.toArgb() } }
+                if (i == 1) CustomColorDot(color, color != null && color !in presets) { custom = true }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DialogButton(tx("Cancel"), cs.onSurface.copy(alpha = 0.06f), cs.onSurface, Modifier.weight(1f)) { closeThen(onDismiss) }
+            val ready = name.isNotBlank()
+            DialogButton(
+                if (isNew) tx("Add") else tx("Save"), cs.primary.copy(alpha = if (ready) 1f else 0.35f), cs.onPrimary, Modifier.weight(1f)
+            ) {
+                if (ready) closeThen {
+                    val kept = if (name.trim() == shownName) c.name else name.trim()
+                    onSave(c.copy(name = kept, color = color))
+                }
+            }
+        }
+        if (custom) ColorPickerDialog(color?.let { Color(it) }, { custom = false }) { color = it; custom = false }
+    }
+}
+
 // ═══════════════ PickerScreens ═══════════════
 
 @Composable
@@ -1005,7 +1269,8 @@ fun Modifier.groupItem(index: Int, count: Int): Modifier {
     val top = if (index == 0) 20.dp else 0.dp
     val bottom = if (index == count - 1) 20.dp else 0.dp
     val line = MaterialTheme.colorScheme.outline
-    return this.clip(RoundedCornerShape(top, top, bottom, bottom)).background(cardColor()).drawWithContent {
+    val shape = RoundedCornerShape(top, top, bottom, bottom)
+    return this.clip(shape).glassBox(RoundedCornerShape(20.dp), cardColor(), openTop = index > 0, openBottom = index < count - 1).drawWithContent {
         drawContent()
         if (index > 0) {
             val x = 16.dp.toPx()
@@ -1022,7 +1287,7 @@ fun PickRow(
     val cs = MaterialTheme.colorScheme
     val fg by animateColorAsState(if (selected) cs.primary else cs.onSurface, label = "pickFg")
     Row(
-        modifier.fillMaxWidth().springClick(RectangleShape, 1f, onClick = onClick)
+        modifier.fillMaxWidth().springClick(RectangleShape, 1f, onClick = onClick).menuPick(selected)
             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1087,7 +1352,7 @@ fun HolidaysList(state: AppState, vm: TrackerViewModel, modifier: Modifier = Mod
         item(key = "search") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 12.dp).height(44.dp).clip(RShape(22.dp))
-                    .background(cs.onSurface.copy(alpha = 0.06f)).padding(horizontal = 16.dp),
+                    .background(cs.onSurface.copy(alpha = 0.06f), RShape(22.dp)).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Default.Search, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))

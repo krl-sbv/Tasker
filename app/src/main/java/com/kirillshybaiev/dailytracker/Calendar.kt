@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -115,7 +116,8 @@ fun newDraft(kind: Kind, date: LocalDate, start: LocalTime? = null, end: LocalTi
             )
         }
         Kind.BIRTHDAY -> Task(
-            id, "", repeating = true, date = date, unit = 2, interval = 1, kind = Kind.BIRTHDAY, alerts = listOf(0)
+            id, "", repeating = true, date = date, unit = 2, interval = 1, kind = Kind.BIRTHDAY, alerts = listOf(0),
+            calendar = CAL_BIRTHDAYS
         )
     }
 }
@@ -138,6 +140,9 @@ fun viewIcon(v: Int): String = when (v) {
 }
 
 @Composable
+fun titleHint(k: Kind): String = if (k == Kind.BIRTHDAY) tx("Add name") else tx("Add title")
+
+@Composable
 fun kindLabel(k: Kind): String = when (k) {
     Kind.EVENT -> tx("Event")
     Kind.TASK -> tx("Task")
@@ -156,7 +161,7 @@ fun viewLabel(v: Int): String = when (v) {
 @Composable
 fun itemAccent(t: Task): Color {
     val cs = MaterialTheme.colorScheme
-    return t.color?.let { Color(it) } ?: if (t.kind == Kind.BIRTHDAY) Color(0xFFFF7EB6) else cs.onSurfaceVariant
+    return taskColor(t) ?: if (t.kind == Kind.BIRTHDAY) Color(0xFFFF7EB6) else cs.onSurfaceVariant
 }
 
 @Composable
@@ -244,6 +249,45 @@ fun LineIcon(name: String, size: Dp, color: Color) {
                 drawCircle(color, w * 0.28f, center, style = st)
                 drawCircle(color, w * 0.1f, center, style = st)
             }
+            "trash" -> {
+                line(0.18f, 0.28f, 0.82f, 0.28f)
+                line(0.4f, 0.14f, 0.6f, 0.14f)
+                val p = Path().apply {
+                    moveTo(w * 0.26f, w * 0.28f); lineTo(w * 0.3f, w * 0.86f); lineTo(w * 0.7f, w * 0.86f); lineTo(w * 0.74f, w * 0.28f)
+                }
+                drawPath(p, color, style = st)
+                line(0.43f, 0.42f, 0.44f, 0.72f)
+                line(0.57f, 0.42f, 0.56f, 0.72f)
+            }
+            "move" -> {
+                line(0.14f, 0.5f, 0.84f, 0.5f)
+                val p = Path().apply { moveTo(w * 0.6f, w * 0.26f); lineTo(w * 0.84f, w * 0.5f); lineTo(w * 0.6f, w * 0.74f) }
+                drawPath(p, color, style = st)
+            }
+            "skip" -> {
+                val p = Path().apply {
+                    moveTo(w * 0.2f, w * 0.24f); lineTo(w * 0.62f, w * 0.5f); lineTo(w * 0.2f, w * 0.76f); close()
+                }
+                drawPath(p, color, style = st)
+                line(0.78f, 0.24f, 0.78f, 0.76f)
+            }
+            "pause" -> {
+                line(0.36f, 0.22f, 0.36f, 0.78f)
+                line(0.64f, 0.22f, 0.64f, 0.78f)
+            }
+            "chart" -> {
+                line(0.2f, 0.82f, 0.2f, 0.52f)
+                line(0.5f, 0.82f, 0.5f, 0.2f)
+                line(0.8f, 0.82f, 0.8f, 0.4f)
+            }
+            "layers" -> {
+                val p = Path().apply {
+                    moveTo(w * 0.5f, w * 0.16f); lineTo(w * 0.88f, w * 0.38f); lineTo(w * 0.5f, w * 0.6f); lineTo(w * 0.12f, w * 0.38f); close()
+                }
+                drawPath(p, color, style = st)
+                val q = Path().apply { moveTo(w * 0.12f, w * 0.6f); lineTo(w * 0.5f, w * 0.82f); lineTo(w * 0.88f, w * 0.6f) }
+                drawPath(q, color, style = st)
+            }
             "schedule" -> {
                 drawRoundRect(color, Offset(w * 0.12f, w * 0.16f), Size(w * 0.76f, w * 0.3f), r, style = st)
                 drawRoundRect(color, Offset(w * 0.12f, w * 0.56f), Size(w * 0.76f, w * 0.3f), r, style = st)
@@ -289,14 +333,17 @@ fun TodayIcon(day: Int, color: Color) {
 // ═══════════════ Rows ═══════════════
 
 @Composable
-fun EventRow(task: Task, start: LocalDate, day: LocalDate, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun EventRow(
+    task: Task, start: LocalDate, day: LocalDate, onOpen: () -> Unit, modifier: Modifier = Modifier, order: Int = 0
+) {
     val cs = MaterialTheme.colorScheme
     val accent = itemAccent(task)
     val sub = eventSubtitle(task, start, day)
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .dropShadow(CardShape, cardColor())
             .springClick(CardShape, 0.98f, onClick = onOpen)
-            .background(cardColor())
+            .glassBox(CardShape, cardColor(), order = order)
             .heightIn(min = 64.dp)
             .padding(start = 4.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -316,12 +363,13 @@ fun EventRow(task: Task, start: LocalDate, day: LocalDate, onOpen: () -> Unit, m
 }
 
 @Composable
-fun DeadlineRow(task: Task, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun DeadlineRow(task: Task, onOpen: () -> Unit, modifier: Modifier = Modifier, order: Int = 0) {
     val cs = MaterialTheme.colorScheme
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .dropShadow(CardShape, cardColor())
             .springClick(CardShape, 0.98f, onClick = onOpen)
-            .background(cardColor())
+            .glassBox(CardShape, cardColor(), order = order)
             .heightIn(min = 64.dp)
             .padding(start = 4.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -357,13 +405,30 @@ fun KindChips(kind: Kind, onKind: (Kind) -> Unit, modifier: Modifier = Modifier)
         launch { left.animateTo(t.first, fluid(if (goingRight) 0.42f else 0.3f, 0.12f)) }
         launch { right.animateTo(t.second, fluid(if (goingRight) 0.3f else 0.42f, 0.12f)) }
     }
-    val idle = cs.onSurface.copy(alpha = 0.06f)
+    val idle = if (isDarkUi()) cs.onSurface.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.7f)
     val pill = cs.primary
+    val look = glassLook()
+    var held by remember { mutableStateOf(false) }
+    val lift by animateFloatAsState(if (held) 1f else 0f, fluid(0.3f, 0.28f), label = "kindLift")
+    val current by rememberUpdatedState(kind)
+    val choose by rememberUpdatedState(onKind)
     Row(
-        modifier.drawBehind {
-            val r = CornerRadius(size.height / 2f)
-            spots.values.forEach { (a, b) -> drawRoundRect(idle, Offset(a, 0f), Size(b - a, size.height), r) }
-            if (placed) drawRoundRect(pill, Offset(left.value, 0f), Size(right.value - left.value, size.height), r)
+        modifier.slideSelect(
+            Unit, onHold = { held = it; if (it) haptics.lift() },
+            onMove = { x ->
+                val i = spots.entries.minByOrNull { (_, s) -> abs((s.first + s.second) / 2f - x) }?.key
+                if (i != null && kinds[i] != current) { haptics.step(); choose(kinds[i]) }
+            },
+            onEnd = {}
+        ).drawBehind {
+            spots.values.forEach { (a, b) -> drawGlass(look, idle, Offset(a, 0f), Size(b - a, size.height), size.height / 2f) }
+            if (placed) {
+                val grow = 3.dp.toPx() * lift
+                drawGlass(
+                    look, pill, Offset(left.value - grow, -grow), Size(right.value - left.value + grow * 2, size.height + grow * 2),
+                    size.height, accent = true
+                )
+            }
         },
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -387,12 +452,17 @@ fun KindChips(kind: Kind, onKind: (Kind) -> Unit, modifier: Modifier = Modifier)
 // ═══════════════ AddMenu ═══════════════
 
 @Composable
-fun BoxScope.AddMenuFab(onPick: (Kind) -> Unit, modifier: Modifier = Modifier) {
+fun BoxScope.AddMenuFab(
+    onPick: (Kind) -> Unit, modifier: Modifier = Modifier, backdrop: Backdrop? = null, onOpen: (Boolean) -> Unit = {}
+) {
     val cs = MaterialTheme.colorScheme
     val springy = LocalSpringy.current
     val haptics = rememberHaptics()
     var open by remember { mutableStateOf(false) }
     BackHandler(enabled = open) { open = false }
+    val tell by rememberUpdatedState(onOpen)
+    LaunchedEffect(open) { tell(open) }
+    DisposableEffect(Unit) { onDispose { tell(false) } }
     val p by animateFloatAsState(
         if (open) 1f else 0f,
         if (springy) fluid(0.42f, 0.16f) else tween(160), label = "addMenu"
@@ -425,7 +495,7 @@ fun BoxScope.AddMenuFab(onPick: (Kind) -> Unit, modifier: Modifier = Modifier) {
                         }
                         .softShadow(shape, 10.dp)
                         .springClick(shape, 0.95f) { open = false; onPick(k) }
-                        .background(elevatedColor())
+                        .glass(shape, elevatedColor(), backdrop, minTint = 0.35f, airy = true, shift = { p; Offset.Zero })
                         .padding(start = 16.dp, end = 22.dp, top = 13.dp, bottom = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -435,7 +505,7 @@ fun BoxScope.AddMenuFab(onPick: (Kind) -> Unit, modifier: Modifier = Modifier) {
                             rotationZ = -40f * (1f - q)
                             scaleX = 0.6f + 0.4f * q
                             scaleY = 0.6f + 0.4f * q
-                        }.clip(CircleShape).background(cs.primaryContainer),
+                        }.clip(CircleShape).glassBox(CircleShape, cs.primaryContainer, accent = true),
                         contentAlignment = Alignment.Center
                     ) {
                         LineIcon(kindIcon(k), 17.dp, cs.primary)
@@ -447,15 +517,16 @@ fun BoxScope.AddMenuFab(onPick: (Kind) -> Unit, modifier: Modifier = Modifier) {
         }
         val src = remember { MutableInteractionSource() }
         val fabShape = RShape(28.dp)
+        val look = glassLook()
         Box(
             Modifier.size(58.dp).pressScale(src, 0.88f)
-                .shadow(14.dp, fabShape, clip = false, ambientColor = cs.primary, spotColor = cs.primary)
-                .clip(fabShape).background(cs.primary)
+                .softShadow(fabShape, 14.dp)
+                .glass(fabShape, cs.primary, backdrop, minTint = 0.72f, airy = true)
                 .clickable(interactionSource = src, indication = LocalIndication.current) { haptics.tick(); open = !open },
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                Icons.Default.Add, contentDescription = "Add", tint = cs.onPrimary,
+                Icons.Default.Add, contentDescription = "Add", tint = if (!look.dark && look.clear > 0.3f) cs.primary else cs.onPrimary,
                 modifier = Modifier.size(28.dp).graphicsLayer { rotationZ = 135f * p }
             )
         }
@@ -468,7 +539,7 @@ fun BoxScope.AddMenuFab(onPick: (Kind) -> Unit, modifier: Modifier = Modifier) {
 fun CalendarScreen(
     state: AppState, onClose: () -> Unit, onMenu: () -> Unit, onOpen: (Task) -> Unit,
     onToggle: (Task, LocalDate) -> Unit, onAdd: (Task) -> Unit, onQuickSave: (Task) -> Unit,
-    modifier: Modifier = Modifier, viewOverride: Int? = null
+    modifier: Modifier = Modifier, viewOverride: Int? = null, onBusy: (Boolean) -> Unit = {}, onMenuOpen: (Boolean) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
@@ -484,6 +555,8 @@ fun CalendarScreen(
     var draftTitle by remember { mutableStateOf("") }
     var draftKind by remember { mutableStateOf(Kind.EVENT) }
     LaunchedEffect(view) { draft = null; searching = false; query = "" }
+    val busy by rememberUpdatedState(onBusy)
+    LaunchedEffect(draft != null, searching) { busy(draft != null || searching) }
     fun jump(d: LocalDate) {
         focus = d
         month = YearMonth.from(d)
@@ -491,13 +564,17 @@ fun CalendarScreen(
         jumpKey++
     }
     BackHandler(enabled = LocalScreenActive.current && (draft != null || searching)) { draft = null; searching = false; query = "" }
+    val backdrop = rememberBackdrop()
     val block = remember { MutableInteractionSource() }
 
+    val ambient = rememberAmbient()
     Surface(
         modifier = modifier.fillMaxSize().clickable(interactionSource = block, indication = null, onClick = {}),
         color = cs.background, contentColor = cs.onBackground
     ) {
+        CompositionLocalProvider(LocalAmbient provides ambient) {
         Box(Modifier.fillMaxSize()) {
+            AmbientLayer(ambient)
             val springy = LocalSpringy.current
             val currentView = view
             val liveView by rememberUpdatedState(view)
@@ -511,6 +588,7 @@ fun CalendarScreen(
                     if (v !in seen) { seen += v; delay(180) }
                 }
             }
+            Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
             seen.toList().forEach { view ->
             key(view) {
             ViewLayer(view == currentView, springy) {
@@ -533,7 +611,7 @@ fun CalendarScreen(
                                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp).focusRequester(fr),
                                 decorationBox = { inner ->
                                     Box {
-                                        if (query.isEmpty()) Text(tx("Search"), fontSize = 18.sp, color = cs.onSurfaceVariant)
+                                        if (query.isEmpty()) Text(tx("Search or type a date"), fontSize = 17.sp, color = cs.onSurfaceVariant, maxLines = 1)
                                         inner()
                                     }
                                 }
@@ -542,10 +620,7 @@ fun CalendarScreen(
                             Row(
                                 Modifier.weight(1f).springClick(RShape(12.dp), 0.97f) {
                                     val d0 = if (view == VIEW_SCHEDULE) month.atDay(1) else focus
-                                    android.app.DatePickerDialog(
-                                        ctx, { _, y, m, d -> jump(LocalDate.of(y, m + 1, d)) },
-                                        d0.year, d0.monthValue - 1, d0.dayOfMonth
-                                    ).show()
+                                    askDate(d0) { jump(it) }
                                 }.padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -560,6 +635,11 @@ fun CalendarScreen(
                                 Text("▾", color = cs.onSurfaceVariant)
                             }
                         }
+                        if (view == VIEW_SCHEDULE && searching) {
+                            SIconButton(onClick = {
+                                askDate(focus) { query = it.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.ROOT)) }
+                            }) { LineIcon("event", 21.dp, cs.onBackground) }
+                        }
                         if (view == VIEW_SCHEDULE) {
                             SIconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                                 Crossfade(searching, animationSpec = fluid(0.25f), label = "searchIcon") { s ->
@@ -567,7 +647,7 @@ fun CalendarScreen(
                                 }
                             }
                         }
-                        SIconButton(onClick = { jump(today) }) { TodayIcon(today.dayOfMonth, cs.onBackground) }
+                        if (!searching) SIconButton(onClick = { jump(today) }) { TodayIcon(today.dayOfMonth, cs.onBackground) }
                         if (!searching) SIconButton(onClick = onClose) { CloseIcon(cs.onBackground) }
                     }
                     if (view == VIEW_SCHEDULE) {
@@ -593,22 +673,24 @@ fun CalendarScreen(
             }
             }
             }
+            }
             val addDate = when {
                 view == VIEW_SCHEDULE -> today
                 view == VIEW_MONTH -> focus
                 !today.isBefore(focus) && today.isBefore(focus.plusDays(view.toLong())) -> today
                 else -> focus
             }
-            if (draft == null) AddMenuFab(onPick = { k -> onAdd(newDraft(k, addDate)) })
+            if (draft == null) AddMenuFab(onPick = { k -> onAdd(newDraft(k, addDate)) }, backdrop = backdrop, onOpen = onMenuOpen)
             draft?.let { d ->
                 QuickCreate(
                     d, draftTitle, { draftTitle = it }, draftKind, { draftKind = it },
                     onClose = { draft = null },
                     onSave = { onQuickSave(draftTask(d, draftTitle, draftKind)); draft = null },
                     onMore = { onAdd(draftTask(d, draftTitle, draftKind)); draft = null },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier.align(Alignment.BottomCenter), backdrop = backdrop
                 )
             }
+        }
         }
     }
 }
@@ -622,17 +704,21 @@ private fun ViewLayer(shown: Boolean, springy: Boolean, content: @Composable () 
         entering = shown
         p.animateTo(if (shown) 1f else 0f, if (springy) fluid(if (shown) 0.36f else 0.26f) else tween(150))
     }
-    Box(
-        Modifier.fillMaxSize()
-            .offset { if (!isShown && p.value <= 0.001f) IntOffset(0, 400_000) else IntOffset.Zero }
-            .graphicsLayer {
-                val v = p.value.coerceIn(0f, 1f)
-                alpha = v
-                val sc = if (entering) 0.96f + 0.04f * v else 1f + 0.02f * (1f - v)
-                scaleX = sc
-                scaleY = sc
-            }
-    ) { content() }
+    val gate = remember { ScreenGate() }
+    SideEffect { gate.open = shown }
+    CompositionLocalProvider(LocalGate provides gate) {
+        Box(
+            Modifier.fillMaxSize()
+                .offset { if (!isShown && p.value <= 0.001f) IntOffset(0, 400_000) else IntOffset.Zero }
+                .graphicsLayer {
+                    val v = p.value.coerceIn(0f, 1f)
+                    alpha = v
+                    val sc = if (entering) 0.96f + 0.04f * v else 1f + 0.02f * (1f - v)
+                    scaleX = sc
+                    scaleY = sc
+                }
+        ) { content() }
+    }
 }
 
 // ═══════════════ ScheduleView ═══════════════
@@ -647,7 +733,89 @@ private class DayRow(
     val empty: Boolean get() = events.isEmpty() && tasks.isEmpty() && deadlines.isEmpty() && holiday == null
 }
 
-private fun buildAgenda(state: AppState, from: LocalDate, to: LocalDate, today: LocalDate, query: String): List<AgendaRow> {
+class DateRange(val from: LocalDate, val to: LocalDate, val textToo: Boolean) {
+    val oneDay: Boolean get() = from == to
+    operator fun contains(d: LocalDate) = !d.isBefore(from) && !d.isAfter(to)
+}
+
+private val DATE_ISO = Regex("""(\d{4})-(\d{1,2})(?:-(\d{1,2}))?""")
+private val DATE_NUMBERS = Regex("""(\d{1,2})[./\- ](\d{1,2})(?:[./\- ](\d{4}|\d{2}))?\.?""")
+
+private fun fullYear(text: String): Int = text.toInt().let { if (it < 100) 2000 + it else it }
+
+private fun nearest(today: LocalDate, make: (Int) -> LocalDate?): LocalDate? =
+    (today.year - 1..today.year + 1).mapNotNull(make).minByOrNull { abs(ChronoUnit.DAYS.between(today, it)) }
+
+private fun dateOrNull(y: Int, m: Int, d: Int): LocalDate? = runCatching { LocalDate.of(y, m, d) }.getOrNull()
+
+private fun monthNamed(word: String, locale: Locale): Int? {
+    val w = word.trimEnd('.')
+    if (w.length < 3) return null
+    return java.time.Month.values().firstOrNull { m ->
+        listOf(JTextStyle.FULL, JTextStyle.FULL_STANDALONE, JTextStyle.SHORT, JTextStyle.SHORT_STANDALONE)
+            .any { m.getDisplayName(it, locale).lowercase(locale).trimEnd('.').let { n -> n == w || (w.length >= 3 && n.startsWith(w)) } }
+    }?.value
+}
+
+private fun weekdayNamed(word: String, locale: Locale): DayOfWeek? {
+    val w = word.trimEnd('.')
+    if (w.length < 2) return null
+    return DayOfWeek.values().firstOrNull { d ->
+        val full = d.getDisplayName(JTextStyle.FULL_STANDALONE, locale).lowercase(locale)
+        val short = d.getDisplayName(JTextStyle.SHORT, locale).lowercase(locale).trimEnd('.')
+        w == full || w == short || (w.length >= 4 && full.startsWith(w))
+    }
+}
+
+fun parseDateQuery(raw: String, today: LocalDate, locale: Locale, words: Map<String, LocalDate> = emptyMap()): DateRange? {
+    val q = raw.trim().lowercase(locale).replace(Regex("\\s+"), " ")
+    if (q.isEmpty()) return null
+    fun day(d: LocalDate?) = d?.let { DateRange(it, it, false) }
+    fun month(y: Int, m: Int) = YearMonth.of(y, m).let { DateRange(it.atDay(1), it.atEndOfMonth(), false) }
+    words[q]?.let { return day(it) }
+    DATE_ISO.matchEntire(q)?.let { r ->
+        val (y, m, d) = r.destructured
+        if (d.isNotEmpty()) return day(dateOrNull(y.toInt(), m.toInt(), d.toInt()))
+        return if (m.toInt() in 1..12) month(y.toInt(), m.toInt()) else null
+    }
+    DATE_NUMBERS.matchEntire(q)?.let { r ->
+        val (a, b, y) = r.destructured
+        val (d, m) = if (b.toInt() > 12 && a.toInt() <= 12) b.toInt() to a.toInt() else a.toInt() to b.toInt()
+        return day(if (y.isEmpty()) nearest(today) { dateOrNull(it, m, d) } else dateOrNull(fullYear(y), m, d))
+    }
+    if (q.length == 4 && q.all { it.isDigit() } && q.toInt() in FIRST_SEARCH_YEAR..LAST_SEARCH_YEAR) {
+        return DateRange(LocalDate.of(q.toInt(), 1, 1), LocalDate.of(q.toInt(), 12, 31), false)
+    }
+    val parts = q.replace(",", "").split(' ')
+    if (parts.size == 1) {
+        monthNamed(q, locale)?.let { m ->
+            val start = nearest(today.withDayOfMonth(1)) { dateOrNull(it, m, 1) } ?: return null
+            return DateRange(start, YearMonth.from(start).atEndOfMonth(), true)
+        }
+        return weekdayNamed(q, locale)?.let { w ->
+            val d = today.plusDays(((w.value - today.dayOfWeek.value + 7) % 7).toLong())
+            DateRange(d, d, true)
+        }
+    }
+    val named = parts.indexOfFirst { monthNamed(it, locale) != null }
+    if (named < 0 || parts.size > 3) return null
+    val m = monthNamed(parts[named], locale) ?: return null
+    val numbers = parts.filterIndexed { i, _ -> i != named }.map { it.trimEnd('.').toIntOrNull() ?: return null }
+    val year = numbers.firstOrNull { it > 31 }
+    val dayOf = numbers.firstOrNull { it in 1..31 }
+    return when {
+        dayOf != null -> day(if (year != null) dateOrNull(year, m, dayOf) else nearest(today) { dateOrNull(it, m, dayOf) })
+        year != null && year in FIRST_SEARCH_YEAR..LAST_SEARCH_YEAR -> month(year, m)
+        else -> null
+    }
+}
+
+private const val FIRST_SEARCH_YEAR = 1950
+private const val LAST_SEARCH_YEAR = 2150
+
+private fun buildAgenda(
+    state: AppState, from: LocalDate, to: LocalDate, today: LocalDate, query: String, range: DateRange? = null
+): List<AgendaRow> {
     val q = query.trim().lowercase()
     fun match(t: Task) = q.isEmpty() || t.title.lowercase().contains(q) ||
         t.description.lowercase().contains(q) || t.location.lowercase().contains(q)
@@ -662,14 +830,16 @@ private fun buildAgenda(state: AppState, from: LocalDate, to: LocalDate, today: 
             if (ym != lastMonth) { out += MonthRow(ym); lastMonth = ym }
             if (d.dayOfWeek.value == state.weekStartDay) out += WeekRow(d, d.get(wf.weekOfWeekBasedYear()))
         }
+        val inRange = range != null && d in range
+        if (range != null && !inRange && !range.textToo) { d = d.plusDays(1); continue }
         val row = DayRow(
             d,
-            state.eventsOn(d).filter { match(it.first) },
-            state.tasksOn(d).filter { match(it) },
-            state.deadlinesOn(d).filter { match(it) },
-            if (q.isEmpty() && state.showHolidays) Holidays.forYear(code, d.year)[d] else null
+            state.eventsOn(d).filter { inRange || match(it.first) },
+            state.tasksOn(d).filter { inRange || match(it) },
+            state.deadlinesOn(d).filter { inRange || match(it) },
+            if ((q.isEmpty() || inRange) && state.showHolidays) Holidays.forYear(code, d.year)[d] else null
         )
-        if (!row.empty || (d == today && q.isEmpty())) {
+        if (!row.empty || (d == today && q.isEmpty()) || (inRange && range?.oneDay == true)) {
             if (q.isNotEmpty() && ym != lastMonth) { out += MonthRow(ym); lastMonth = ym }
             out += row
         }
@@ -689,13 +859,27 @@ fun ScheduleView(
     var ahead by remember(today, jumpDate) { mutableIntStateOf(365) }
     val from = remember(today, jumpDate, back) { minOf(today, jumpDate).minusDays(back.toLong()) }
     val to = remember(today, jumpDate, ahead) { maxOf(today, jumpDate).plusDays(ahead.toLong()) }
-    val rows = remember(state, from, to, query, today) { buildAgenda(state, from, to, today, query) }
+    val words = mapOf(
+        tx("Today").lowercase() to today, tx("Tomorrow").lowercase() to today.plusDays(1), tx("Yesterday").lowercase() to today.minusDays(1)
+    )
+    val range = remember(query, today, words) { parseDateQuery(query, today, Locale.getDefault(), words) }
+    val rows = remember(state, from, to, query, today, range) {
+        if (range == null) buildAgenda(state, from, to, today, query)
+        else buildAgenda(
+            state, if (range.textToo) minOf(from, range.from) else range.from, if (range.textToo) maxOf(to, range.to) else range.to,
+            today, query, range
+        )
+    }
     val list = rememberLazyListState()
     LaunchedEffect(jumpKey) {
         val i = rows.indexOfFirst { it is DayRow && !it.date.isBefore(jumpDate) }
         if (i >= 0) list.scrollToItem(max(0, i - 1))
     }
-    LaunchedEffect(query) { if (query.isNotBlank()) list.scrollToItem(0) }
+    LaunchedEffect(query) {
+        if (query.isBlank()) return@LaunchedEffect
+        val first = if (range == null) 0 else rows.indexOfFirst { it is DayRow && it.date in range }
+        list.scrollToItem(max(0, first - 1))
+    }
     val rowsNow by rememberUpdatedState(rows)
     val monthCb by rememberUpdatedState(onMonth)
     LaunchedEffect(list) {
@@ -760,7 +944,7 @@ private fun AgendaDay(r: DayRow, state: AppState, today: LocalDate, onOpen: (Tas
             )
             Box(
                 Modifier.padding(top = 2.dp).size(38.dp).clip(CircleShape)
-                    .background(if (isToday) cs.primary else cs.primary.copy(alpha = 0f)),
+                    .glassBox(CircleShape, if (isToday) cs.primary else cs.primary.copy(alpha = 0f), accent = true),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -779,15 +963,23 @@ private fun AgendaDay(r: DayRow, state: AppState, today: LocalDate, onOpen: (Tas
                 }
             }
             r.events.forEach { (t, s) ->
-                AgendaChip(t, eventSubtitle(t, s, r.date), onClick = { onOpen(t) }, leading = if (t.kind == Kind.BIRTHDAY) "cake" else null)
+                SwipeRow(t, s, shape = AgendaShape, inset = 0.dp) {
+                    AgendaChip(t, eventSubtitle(t, s, r.date), onClick = { onOpen(t) }, leading = if (t.kind == Kind.BIRTHDAY) "cake" else null)
+                }
             }
             r.tasks.forEach { t ->
-                AgendaChip(
-                    t, t.timeRange() ?: t.description.takeIf { it.isNotBlank() }, onClick = { onOpen(t) },
-                    done = state.isDone(t, r.date), canCheck = !r.date.isAfter(today), onCheck = { onToggle(t, r.date) }
-                )
+                SwipeRow(t, r.date, shape = AgendaShape, inset = 0.dp) {
+                    AgendaChip(
+                        t, t.timeRange() ?: t.description.takeIf { it.isNotBlank() }, onClick = { onOpen(t) },
+                        done = state.isDone(t, r.date), canCheck = !r.date.isAfter(today), onCheck = { onToggle(t, r.date) }
+                    )
+                }
             }
-            r.deadlines.forEach { t -> AgendaChip(t, tx("Deadline"), onClick = { onOpen(t) }, leading = "target") }
+            r.deadlines.forEach { t ->
+                SwipeRow(t, t.date, shape = AgendaShape, inset = 0.dp) {
+                    AgendaChip(t, tx("Deadline"), onClick = { onOpen(t) }, leading = "target")
+                }
+            }
             if (r.empty) {
                 Text(
                     tx("Nothing planned"), fontSize = 14.sp, color = cs.onSurfaceVariant,
@@ -798,6 +990,8 @@ private fun AgendaDay(r: DayRow, state: AppState, today: LocalDate, onOpen: (Tas
     }
 }
 
+private val AgendaShape = RoundedCornerShape(16.dp)
+
 @Composable
 private fun AgendaChip(
     task: Task, sub: String?, onClick: () -> Unit, done: Boolean = false,
@@ -805,12 +999,13 @@ private fun AgendaChip(
 ) {
     val cs = MaterialTheme.colorScheme
     val accent = itemAccent(task)
-    val bg = if (task.color != null) accent.copy(alpha = 0.22f) else cs.surfaceVariant
-    val shape = RoundedCornerShape(16.dp)
+    val own = taskColor(task)
+    val bg = if (own != null) accent.copy(alpha = 0.26f) else cs.surfaceVariant
+    val shape = AgendaShape
     val lead = onCheck != null || leading != null
     Row(
         Modifier.fillMaxWidth().alpha(if (done) 0.55f else 1f)
-            .springClick(shape, 0.98f, onClick = onClick).background(bg)
+            .springClick(shape, 0.98f, onClick = onClick).glassBox(shape, bg)
             .padding(start = if (lead) 2.dp else 14.dp, end = 14.dp, top = if (lead) 3.dp else 10.dp, bottom = if (lead) 3.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -819,11 +1014,11 @@ private fun AgendaChip(
                 Modifier.size(38.dp).springClick(CircleShape, 0.85f, enabled = canCheck, onClick = onCheck),
                 contentAlignment = Alignment.Center
             ) {
-                val ring = task.color?.let { Color(it) } ?: cs.onSurfaceVariant
+                val ring = own ?: cs.onSurfaceVariant
                 Box(
                     Modifier.size(18.dp).clip(CircleShape)
-                        .background(if (done) (task.color?.let { Color(it) } ?: cs.onSurface) else cs.onSurface.copy(alpha = 0f))
-                        .border(1.8.dp, if (done) (task.color?.let { Color(it) } ?: cs.onSurface) else ring, CircleShape),
+                        .glassBox(CircleShape, if (done) (own ?: cs.onSurface) else cs.onSurface.copy(alpha = 0f), accent = true)
+                        .border(1.8.dp, if (done) (own ?: cs.onSurface) else ring, CircleShape),
                     contentAlignment = Alignment.Center
                 ) { if (done) Icon(Icons.Default.Check, null, Modifier.size(12.dp), tint = cs.surface) }
             }
@@ -988,7 +1183,7 @@ private fun TimelinePage(
                     )
                     Box(
                         Modifier.padding(vertical = 2.dp).size(if (wide) 32.dp else 38.dp).clip(CircleShape)
-                            .background(if (isToday) cs.primary else cs.primary.copy(alpha = 0f)),
+                            .glassBox(CircleShape, if (isToday) cs.primary else cs.primary.copy(alpha = 0f), accent = true),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -1039,12 +1234,12 @@ private fun AllDayChip(item: AllDayItem, onOpen: (Task) -> Unit) {
     val accent = if (t != null) itemAccent(t) else cs.onSurfaceVariant
     val bg = when {
         t == null -> cs.onSurfaceVariant.copy(alpha = 0.14f)
-        t.color != null -> accent.copy(alpha = 0.3f)
+        taskColor(t) != null -> accent.copy(alpha = 0.3f)
         else -> cs.surfaceVariant
     }
     val shape = RoundedCornerShape(6.dp)
     Row(
-        Modifier.fillMaxWidth().clip(shape).background(bg)
+        Modifier.fillMaxWidth().clip(shape).glassBox(shape, bg)
             .then(if (t != null) Modifier.clickable { onOpen(t) } else Modifier)
             .padding(horizontal = 5.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1115,10 +1310,10 @@ private fun DayColumn(
 private fun TimelineBlock(b: Block, done: Boolean, onOpen: () -> Unit, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val accent = itemAccent(b.task)
-    val bg = if (b.task.color != null) accent.copy(alpha = 0.3f) else cs.surfaceVariant
+    val bg = if (taskColor(b.task) != null) accent.copy(alpha = 0.34f) else cs.surfaceVariant
     val shape = RoundedCornerShape(8.dp)
     val len = b.to - b.from
-    Row(modifier.alpha(if (done) 0.5f else 1f).clip(shape).background(bg).clickable(onClick = onOpen)) {
+    Row(modifier.alpha(if (done) 0.5f else 1f).clip(shape).glassBox(shape, bg).clickable(onClick = onOpen)) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
         Column(Modifier.padding(horizontal = 5.dp, vertical = 3.dp)) {
             StrikeText(b.task.title, done, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = if (len >= 60) 2 else 1)
@@ -1135,6 +1330,7 @@ private fun DraftBlock(draft: Draft, hourPx: Float, onDraft: (Draft?) -> Unit) {
     val density = LocalDensity.current
     val cur by rememberUpdatedState(draft)
     val change by rememberUpdatedState(onDraft)
+    val haptics = rememberHaptics()
     val top = draft.from / 60f * hourPx
     val h = (draft.to - draft.from) / 60f * hourPx
     fun drag(mode: Int) = Modifier.pointerInput(mode) {
@@ -1142,7 +1338,7 @@ private fun DraftBlock(draft: Draft, hourPx: Float, onDraft: (Draft?) -> Unit) {
         var t0 = 0
         var acc = 0f
         detectVerticalDragGestures(
-            onDragStart = { f0 = cur.from; t0 = cur.to; acc = 0f },
+            onDragStart = { f0 = cur.from; t0 = cur.to; acc = 0f; haptics.lift() },
             onVerticalDrag = { c, dy ->
                 c.consume()
                 acc += dy
@@ -1155,21 +1351,21 @@ private fun DraftBlock(draft: Draft, hourPx: Float, onDraft: (Draft?) -> Unit) {
                     1 -> cur.copy(from = (f0 + m).coerceIn(0, t0 - 15))
                     else -> cur.copy(to = (t0 + m).coerceIn(f0 + 15, 1440))
                 }
-                if (nd != cur) change(nd)
+                if (nd != cur) { haptics.step(); change(nd) }
             }
         )
     }
     val shape = RoundedCornerShape(8.dp)
     Box(Modifier.offset { IntOffset(0, top.roundToInt()) }.fillMaxWidth().height(with(density) { h.toDp() })) {
         Box(
-            Modifier.matchParentSize().padding(1.dp).clip(shape).background(cs.primary.copy(alpha = 0.12f))
+            Modifier.matchParentSize().padding(1.dp).clip(shape).glassBox(shape, cs.primary.copy(alpha = 0.12f), accent = true)
                 .border(2.dp, cs.primary, shape).then(drag(0))
         )
         Box(Modifier.align(Alignment.TopStart).offset(x = 2.dp, y = (-16).dp).size(32.dp).then(drag(1)), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(12.dp).clip(CircleShape).background(cs.primary))
+            Box(Modifier.size(12.dp).clip(CircleShape).glassBox(CircleShape, cs.primary, accent = true))
         }
         Box(Modifier.align(Alignment.BottomEnd).offset(x = (-2).dp, y = 16.dp).size(32.dp).then(drag(2)), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(12.dp).clip(CircleShape).background(cs.primary))
+            Box(Modifier.size(12.dp).clip(CircleShape).glassBox(CircleShape, cs.primary, accent = true))
         }
     }
 }
@@ -1179,7 +1375,7 @@ private fun DraftBlock(draft: Draft, hourPx: Float, onDraft: (Draft?) -> Unit) {
 @Composable
 fun QuickCreate(
     draft: Draft, title: String, onTitle: (String) -> Unit, kind: Kind, onKind: (Kind) -> Unit,
-    onClose: () -> Unit, onSave: () -> Unit, onMore: () -> Unit, modifier: Modifier = Modifier
+    onClose: () -> Unit, onSave: () -> Unit, onMore: () -> Unit, modifier: Modifier = Modifier, backdrop: Backdrop? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -1189,8 +1385,8 @@ fun QuickCreate(
         Kind.BIRTHDAY -> tx("Every year")
     }
     Surface(
-        modifier.fillMaxWidth().softShadow(shape, 18.dp),
-        shape = shape, color = cs.surface, contentColor = cs.onSurface
+        modifier.fillMaxWidth().softShadow(shape, 18.dp).glass(shape, cs.surface, backdrop, panel = true, overhang = 2.dp),
+        shape = shape, color = Color.Transparent, contentColor = cs.onSurface
     ) {
         Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1208,7 +1404,7 @@ fun QuickCreate(
                 modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 8.dp, bottom = 6.dp),
                 decorationBox = { inner ->
                     Box {
-                        if (title.isEmpty()) Text(tx("Add title"), fontSize = 26.sp, color = cs.onSurfaceVariant)
+                        if (title.isEmpty()) Text(titleHint(kind), fontSize = 26.sp, color = cs.onSurfaceVariant)
                         inner()
                     }
                 }

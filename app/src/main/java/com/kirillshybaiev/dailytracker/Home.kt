@@ -84,8 +84,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -94,6 +92,32 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -170,7 +194,7 @@ fun TodayPage(
     state: AppState, onToggle: (Task, LocalDate) -> Unit, onOpen: (Task) -> Unit,
     onAdd: (Kind) -> Unit, onInsights: () -> Unit, onMenu: () -> Unit, springy: Boolean,
     onReorder: (String, String) -> Unit, onDismissAll: (List<Task>) -> Unit,
-    coach: Int = 0
+    coach: Int = 0, onBusy: (Boolean) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -207,6 +231,7 @@ fun TodayPage(
 
     fun finishDrag() {
         val start = dragDy
+        haptics.confirm()
         scope.launch {
             Animatable(start).animateTo(0f, fluid(0.36f, 0.12f)) { dragDy = value }
             draggingId = null
@@ -217,9 +242,10 @@ fun TodayPage(
     val anim: @Composable LazyItemScope.() -> Modifier = { if (springy) Modifier.animateItem() else Modifier }
     val nothing = tasks.isEmpty() && overdue.isEmpty() && events.isEmpty() && carried.isEmpty()
 
+    val backdrop = rememberBackdrop()
     Box(Modifier.fillMaxSize()) {
         LargeTitleScaffold(
-            title = tx("Today"), subtitle = todayLine(today),
+            title = tx("Today"), subtitle = todayLine(today), modifier = Modifier.backdropSource(backdrop),
             nav = {
                 Box(Modifier.coachRing(coach == 1, CircleShape)) {
                     SIconButton(onClick = onMenu) { MenuIcon() }
@@ -240,7 +266,7 @@ fun TodayPage(
                             anim().fillMaxWidth().padding(top = 56.dp, start = 24.dp, end = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Box(Modifier.size(64.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(64.dp).clip(CircleShape).glassBox(CircleShape, cs.primaryContainer, accent = true), contentAlignment = Alignment.Center) {
                                 LineIcon("task", 28.dp, cs.primary)
                             }
                             Spacer(Modifier.height(14.dp))
@@ -253,13 +279,14 @@ fun TodayPage(
                         OverdueHeader(overdue.size, showOverdue, { showOverdue = !showOverdue }, anim())
                     }
                     if (showOverdue) {
-                        items(overdue, key = { "od_" + it.id }) { t ->
-                            TaskRow(
-                                t, false, springy,
-                                onToggle = { onToggle(t, t.date) }, onOpen = { onOpen(t) },
-                                overdueText = "Was due ${fmtDate(t.date)}",
-                                modifier = anim()
-                            )
+                        itemsIndexed(overdue, key = { _, it -> "od_" + it.id }) { i, t ->
+                            SwipeRow(t, t.date, anim()) {
+                                TaskRow(
+                                    t, false, springy,
+                                    onToggle = { onToggle(t, t.date) }, onOpen = { onOpen(t) },
+                                    overdueText = "Was due ${fmtDate(t.date)}", order = i + 1
+                                )
+                            }
                         }
                         item(key = "od_dismiss") {
                             Row(anim().fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -268,8 +295,8 @@ fun TodayPage(
                         }
                     }
                 }
-                items(events, key = { "ev_" + it.first.id }) { (t, s) ->
-                    EventRow(t, s, today, onOpen = { onOpen(t) }, modifier = anim())
+                itemsIndexed(events, key = { _, it -> "ev_" + it.first.id }) { i, (t, s) ->
+                    SwipeRow(t, s, anim()) { EventRow(t, s, today, onOpen = { onOpen(t) }, order = i + 1) }
                 }
                 if (!nothing && tasks.isEmpty() && events.isEmpty()) {
                     item(key = "nothing_today") {
@@ -278,13 +305,11 @@ fun TodayPage(
                         }
                     }
                 }
-                items(tasks, key = { it.id }) { t ->
+                itemsIndexed(tasks, key = { _, it -> it.id }) { i, t ->
                     val dragging = draggingId == t.id
-                    TaskRow(
-                        t, state.isDone(t, today), springy,
-                        onToggle = { onToggle(t, today) }, onOpen = { onOpen(t) },
-                        lifted = dragging,
-                        modifier = (if (springy && !dragging) Modifier.animateItem() else Modifier)
+                    SwipeRow(
+                        t, today,
+                        (if (springy && !dragging) Modifier.animateItem() else Modifier)
                             .zIndex(if (dragging) 1f else 0f)
                             .graphicsLayer {
                                 translationY = if (dragging) dragDy else 0f
@@ -308,22 +333,28 @@ fun TodayPage(
                                     onDragCancel = { finishDrag() }
                                 )
                             }
-                    )
+                    ) {
+                        TaskRow(
+                            t, state.isDone(t, today), springy,
+                            onToggle = { onToggle(t, today) }, onOpen = { onOpen(t) }, lifted = dragging, order = events.size + i + 1
+                        )
+                    }
                 }
                 if (carried.isNotEmpty()) {
                     item(key = "carried_header") { GroupLabel(tx("Due soon"), anim().padding(top = 4.dp)) }
-                    items(carried, key = { "cr_" + it.id }) { t ->
-                        TaskRow(
-                            t, false, springy,
-                            onToggle = { onToggle(t, t.date) }, onOpen = { onOpen(t) },
-                            note = "${tx("Deadline")}: ${fmtDate(t.deadline ?: t.date)}",
-                            modifier = anim()
-                        )
+                    itemsIndexed(carried, key = { _, it -> "cr_" + it.id }) { i, t ->
+                        SwipeRow(t, t.date, anim()) {
+                            TaskRow(
+                                t, false, springy,
+                                onToggle = { onToggle(t, t.date) }, onOpen = { onOpen(t) },
+                                note = "${tx("Deadline")}: ${fmtDate(t.deadline ?: t.date)}", order = i + 1
+                            )
+                        }
                     }
                 }
             }
         }
-        AddMenuFab(onPick = onAdd)
+        AddMenuFab(onPick = onAdd, backdrop = backdrop, onOpen = onBusy)
     }
 }
 
@@ -332,12 +363,14 @@ fun ProgressCard(done: Int, total: Int, coach: Boolean, onClick: () -> Unit, mod
     val cs = MaterialTheme.colorScheme
     val full = total > 0 && done >= total
     val tint = cs.primary.copy(alpha = if (isDarkUi()) 0.17f else 0.09f).compositeOver(cs.surface)
+    val look = glassLook()
     CompositionLocalProvider(LocalCardColor provides tint) {
     Card(modifier.coachRing(coach, CardShape), onClick = onClick) {
         Row(
             Modifier.drawBehind {
+                val a = 0.32f * look.shine
                 drawCircle(
-                    Brush.radialGradient(listOf(cs.primary.copy(alpha = 0.16f), Color.Transparent), center = Offset(size.width * 0.85f, size.height * 0.5f), radius = size.height * 1.1f),
+                    Brush.radialGradient(listOf(cs.primary.copy(alpha = a), Color.Transparent), center = Offset(size.width * 0.85f, size.height * 0.5f), radius = size.height * 1.1f),
                     radius = size.height * 1.1f, center = Offset(size.width * 0.85f, size.height * 0.5f)
                 )
             }.padding(horizontal = 20.dp, vertical = 18.dp),
@@ -381,8 +414,8 @@ fun ProgressCard(done: Int, total: Int, coach: Boolean, onClick: () -> Unit, mod
 fun OverdueHeader(count: Int, expanded: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val rot by animateFloatAsState(if (expanded) 90f else 0f, fluid(0.36f, 0.12f), label = "overdueArrow")
     Row(
-        modifier.fillMaxWidth().padding(vertical = 4.dp).springClick(CardShape, 0.98f, onClick = onClick)
-            .background(RED.copy(alpha = 0.09f).compositeOver(cardColor()))
+        modifier.fillMaxWidth().padding(vertical = 4.dp).dropShadow(CardShape, cardColor()).springClick(CardShape, 0.98f, onClick = onClick)
+            .glassBox(CardShape, RED.copy(alpha = 0.09f).compositeOver(cardColor()))
             .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -397,11 +430,11 @@ fun OverdueHeader(count: Int, expanded: Boolean, onClick: () -> Unit, modifier: 
 fun TaskRow(
     task: Task, done: Boolean, springy: Boolean, onToggle: () -> Unit, onOpen: () -> Unit,
     skipped: Boolean = false, overdueText: String? = null, toggleEnabled: Boolean = true, modifier: Modifier = Modifier,
-    note: String? = null, lifted: Boolean = false
+    note: String? = null, lifted: Boolean = false, order: Int = 0
 ) {
     val cs = MaterialTheme.colorScheme
-    val accent = task.color?.let { Color(it) } ?: cs.primary
-    val dim by animateFloatAsState(if (done || skipped) 0.45f else 1f, tween(240), label = "dim")
+    val accent = taskColor(task) ?: cs.primary
+    val dim by animateFloatAsState(if (done || skipped) 0.45f else 1f, tween(150), label = "dim")
     val lift by animateFloatAsState(if (lifted) 1f else 0f, fluid(0.36f, 0.12f), label = "lift")
     val bump = remember { Animatable(1f) }
     var first by remember { mutableStateOf(true) }
@@ -409,7 +442,7 @@ fun TaskRow(
         if (first) first = false
         else if (springy) {
             bump.snapTo(0.82f)
-            bump.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 520f))
+            bump.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 900f))
         }
     }
     val desc = task.description.takeIf { it.isNotBlank() }
@@ -417,8 +450,9 @@ fun TaskRow(
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp)
             .graphicsLayer { shadowElevation = lift * 14.dp.toPx(); shape = CardShape; clip = false }
+            .dropShadow(CardShape, cardColor())
             .springClick(CardShape, 0.98f, onClick = onOpen)
-            .background(cardColor())
+            .glassBox(CardShape, cardColor(), order = order)
             .heightIn(min = 64.dp)
             .padding(start = 4.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -449,6 +483,470 @@ fun TaskRow(
     }
 }
 
+// ═══════════════ SwipeRow ═══════════════
+
+class RowActions(val delete: (Task) -> Unit, val manage: (Task, LocalDate) -> Unit)
+
+val LocalRowActions = compositionLocalOf<RowActions?> { null }
+
+private const val SWIPE_GOAL = 0.5f
+private const val SWIPE_LEAST = 0.14f
+private const val SWIPE_REACH_S = 0.24f
+private const val SWIPE_FOLLOW_S = 0.05f
+
+fun swipeProjection(pull: Float, width: Float, velocity: Float): Float =
+    if (width <= 0f) 0f else (pull + velocity * SWIPE_REACH_S) / width
+
+fun swipeActs(pull: Float, width: Float, velocity: Float): Boolean {
+    if (width <= 0f || abs(pull) / width < SWIPE_LEAST) return false
+    val goal = swipeProjection(pull, width, velocity)
+    return (goal > 0f) == (pull > 0f) && abs(goal) >= SWIPE_GOAL
+}
+
+fun swipeShown(pull: Float, width: Float, stickPx: Float): Float {
+    if (width <= 0f) return 0f
+    val a = abs(pull)
+    val free = if (a < stickPx) a * a / (2f * stickPx) else a - stickPx / 2f
+    val v = width * 0.6f * (1f - kotlin.math.exp(-1.25f * free / width))
+    return if (pull < 0f) -v else v
+}
+
+private class SwipeState(private val scope: kotlinx.coroutines.CoroutineScope) {
+    var x by mutableFloatStateOf(0f)
+    var armed by mutableStateOf(false)
+    var goal = 0f
+    private var job: kotlinx.coroutines.Job? = null
+
+    fun follow() {
+        job?.cancel()
+        job = scope.launch {
+            var last = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    val dt = if (last == 0L) 0.008f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
+                    last = now
+                    x += (goal - x) * (1f - kotlin.math.exp(-dt / SWIPE_FOLLOW_S))
+                }
+            }
+        }
+    }
+
+    fun settle(velocity: Float, springy: Boolean, throwTo: Float?, act: () -> Unit) {
+        armed = false
+        job?.cancel()
+        job = scope.launch {
+            if (throwTo != null) {
+                animate(x, throwTo, velocity, if (springy) fluid(0.24f) else tween(90)) { v, _ -> x = v }
+                act()
+            }
+            animate(x, 0f, if (throwTo == null) velocity else 0f, if (springy) spring(dampingRatio = 0.8f, stiffness = 420f) else tween(180)) { v, _ -> x = v }
+            x = 0f
+        }
+    }
+}
+
+@Composable
+fun SwipeRow(
+    task: Task, date: LocalDate, modifier: Modifier = Modifier, shape: RoundedCornerShape = CardShape,
+    inset: Dp = 4.dp, content: @Composable () -> Unit
+) {
+    val actions = LocalRowActions.current
+    if (actions == null) { Box(modifier) { content() }; return }
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    val springy = LocalSpringy.current
+    val canManage = task.kind != Kind.BIRTHDAY
+    val swipe = remember { SwipeState(scope) }
+    val right by remember { derivedStateOf { swipe.x > 0.5f } }
+    val left by remember { derivedStateOf { swipe.x < -0.5f } }
+    val pop by animateFloatAsState(if (swipe.armed) 1f else 0f, fluid(0.3f, 0.3f), label = "swipeArmed")
+    val current by rememberUpdatedState(task)
+    val day by rememberUpdatedState(date)
+    val act by rememberUpdatedState(actions)
+    val lively by rememberUpdatedState(springy)
+    val deleteWord = tx("Delete")
+    val moveWord = tx("Move, skip or pause")
+    Box(
+        modifier.semantics {
+            customActions = listOfNotNull(
+                CustomAccessibilityAction(deleteWord) { act.delete(current); true },
+                if (canManage) CustomAccessibilityAction(moveWord) { act.manage(current, day); true } else null
+            )
+        }.pointerInput(canManage) {
+            val stick = 26.dp.toPx()
+            fun allowed(v: Float) = v > 0f || canManage
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                var pull = 0f
+                val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                    if (change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                        change.consume()
+                        pull = over
+                    }
+                } ?: return@awaitEachGesture
+                tracker.addPosition(start.uptimeMillis, start.position)
+                val w = size.width.toFloat()
+                var finished = false
+                fun shownAt(p: Float) = swipeShown(if (allowed(p)) p else p * 0.2f, w, stick)
+                swipe.goal = shownAt(pull)
+                swipe.follow()
+                try {
+                    finished = horizontalDrag(start.id) { change ->
+                        pull += change.positionChange().x
+                        change.consume()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        swipe.goal = shownAt(pull)
+                        val ready = allowed(pull) && swipeActs(pull, w, tracker.calculateVelocity().x * 0.5f)
+                        if (ready != swipe.armed) {
+                            swipe.armed = ready
+                            if (ready) haptics.lift() else haptics.tick()
+                        }
+                    }
+                } finally {
+                    val v = if (finished) tracker.calculateVelocity().x else 0f
+                    val go = finished && allowed(pull) && swipeActs(pull, w, v)
+                    if (go) haptics.confirm()
+                    val toRight = pull > 0f
+                    swipe.settle(
+                        v.coerceIn(-3500f, 3500f) * 0.4f, lively, if (go) (if (toRight) w else -w) * 0.36f else null
+                    ) { if (toRight) act.delete(current) else act.manage(current, day) }
+                }
+            }
+        }
+    ) {
+        if (right || left) {
+            val tone = if (right) RED else cs.primary
+            Row(
+                Modifier.matchParentSize().padding(vertical = inset).clip(shape)
+                    .glassBox(shape, tone.copy(alpha = 0.18f).compositeOver(cs.background), accent = true).padding(horizontal = 24.dp),
+                horizontalArrangement = if (right) Arrangement.Start else Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.graphicsLayer {
+                    val k = (abs(swipe.x) / 64.dp.toPx()).coerceIn(0f, 1f)
+                    val sc = 0.55f + 0.3f * k + 0.4f * pop
+                    scaleX = sc
+                    scaleY = sc
+                    alpha = k * (0.55f + 0.45f * pop)
+                }) { LineIcon(if (right) "trash" else "move", 22.dp, tone) }
+            }
+        }
+        Box(Modifier.graphicsLayer { translationX = swipe.x }) { content() }
+    }
+}
+
+// ═══════════════ Pickers ═══════════════
+
+private class DateAsk(val start: LocalDate, val min: LocalDate?, val backdrop: Backdrop?, val onPick: (LocalDate) -> Unit)
+
+private class TimeAsk(val start: LocalTime, val backdrop: Backdrop?, val onPick: (LocalTime) -> Unit)
+
+private var dateAsk by mutableStateOf<DateAsk?>(null)
+private var timeAsk by mutableStateOf<TimeAsk?>(null)
+
+fun askDate(start: LocalDate, min: LocalDate? = null, backdrop: Backdrop? = null, onPick: (LocalDate) -> Unit) {
+    dateAsk = DateAsk(start, min, backdrop, onPick)
+}
+
+fun askTime(start: LocalTime, backdrop: Backdrop? = null, onPick: (LocalTime) -> Unit) {
+    timeAsk = TimeAsk(start, backdrop, onPick)
+}
+
+@Composable
+fun PickerHost(state: AppState) {
+    DisposableEffect(Unit) { onDispose { dateAsk = null; timeAsk = null } }
+    dateAsk?.let { ask ->
+        CompositionLocalProvider(LocalBackdrop provides (ask.backdrop ?: LocalBackdrop.current)) {
+            DatePick(state, ask.start, ask.min, { dateAsk = null }) { d -> dateAsk = null; ask.onPick(d) }
+        }
+    }
+    timeAsk?.let { ask ->
+        CompositionLocalProvider(LocalBackdrop provides (ask.backdrop ?: LocalBackdrop.current)) {
+            TimePick(ask.start, { timeAsk = null }) { t -> timeAsk = null; ask.onPick(t) }
+        }
+    }
+}
+
+private val WHEEL_ROW = 44.dp
+private const val FIRST_YEAR = 1900
+private const val YEARS = 201
+
+@Composable
+private fun Wheel(count: Int, index: Int, onIndex: (Int) -> Unit, modifier: Modifier = Modifier, label: (Int) -> String) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = rememberHaptics()
+    val list = rememberLazyListState(index)
+    val rowPx = with(LocalDensity.current) { WHEEL_ROW.toPx() }
+    val change by rememberUpdatedState(onIndex)
+    LaunchedEffect(list) {
+        var first = true
+        snapshotFlow { list.firstVisibleItemIndex + if (list.firstVisibleItemScrollOffset > rowPx / 2f) 1 else 0 }.collect { i ->
+            if (first) first = false else { haptics.fine(); change(i.coerceIn(0, count - 1)) }
+        }
+    }
+    LazyColumn(
+        state = list, flingBehavior = rememberSnapFlingBehavior(list), modifier = modifier.height(WHEEL_ROW * 5),
+        contentPadding = PaddingValues(vertical = WHEEL_ROW * 2), horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        items(count) { i ->
+            Box(
+                Modifier.fillMaxWidth().height(WHEEL_ROW).graphicsLayer {
+                    val away = abs((i - list.firstVisibleItemIndex) * rowPx - list.firstVisibleItemScrollOffset) / rowPx
+                    alpha = (1f - 0.34f * away).coerceIn(0.1f, 1f)
+                    val sc = (1f - 0.09f * away).coerceAtLeast(0.7f)
+                    scaleX = sc
+                    scaleY = sc
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label(i), fontSize = 21.sp, fontWeight = FontWeight.Medium, color = cs.onSurface, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WheelBox(modifier: Modifier = Modifier, wheels: @Composable RowScope.() -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val shape = RShape(22.dp)
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(WHEEL_ROW).background(cs.onSurface.copy(alpha = 0.07f), shape))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = wheels)
+    }
+}
+
+@Composable
+private fun PickButtons(closeThen: (() -> Unit) -> Unit, onDismiss: () -> Unit, onDone: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        DialogButton(tx("Cancel"), cs.onSurface.copy(alpha = 0.06f), cs.onSurface, Modifier.weight(1f)) { closeThen(onDismiss) }
+        DialogButton(tx("Done"), cs.primary, cs.onPrimary, Modifier.weight(1f)) { closeThen(onDone) }
+    }
+}
+
+@Composable
+private fun TimePick(start: LocalTime, onDismiss: () -> Unit, onPick: (LocalTime) -> Unit) {
+    var hour by remember { mutableIntStateOf(start.hour) }
+    var minute by remember { mutableIntStateOf(start.minute) }
+    PopDialog(onDismiss) { closeThen ->
+        Text(
+            LocalTime.of(hour, minute).toString(), fontSize = 34.sp, fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
+        Spacer(Modifier.height(14.dp))
+        WheelBox(Modifier.padding(horizontal = 28.dp)) {
+            Wheel(24, hour, { hour = it }, Modifier.weight(1f)) { "%02d".format(it) }
+            Wheel(60, minute, { minute = it }, Modifier.weight(1f)) { "%02d".format(it) }
+        }
+        Spacer(Modifier.height(18.dp))
+        PickButtons({ closeThen(it) }, onDismiss) { onPick(LocalTime.of(hour, minute)) }
+    }
+}
+
+@Composable
+private fun DatePick(state: AppState, start: LocalDate, min: LocalDate?, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val springy = LocalSpringy.current
+    val scope = rememberCoroutineScope()
+    val today = LocalDate.now()
+    val base = YearMonth.of(FIRST_YEAR, 1)
+    var selected by remember { mutableStateOf(if (min != null && start.isBefore(min)) min else start) }
+    var wheels by remember { mutableStateOf(false) }
+    fun pageOf(m: YearMonth) = ChronoUnit.MONTHS.between(base, m).toInt().coerceIn(0, YEARS * 12 - 1)
+    val pager = rememberPagerState(initialPage = pageOf(YearMonth.from(selected))) { YEARS * 12 }
+    val month by remember { derivedStateOf { base.plusMonths(pager.currentPage.toLong()) } }
+    fun go(page: Int) { scope.launch { pager.animateScrollToPage(page.coerceIn(0, YEARS * 12 - 1), animationSpec = if (springy) fluid(0.45f) else tween(200)) } }
+    PopDialog(onDismiss) { closeThen ->
+        Text(fmtLong(selected), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val turn by animateFloatAsState(if (wheels) 180f else 0f, fluid(0.4f, 0.2f), label = "yearArrow")
+            Row(
+                Modifier.weight(1f).springClick(RShape(14.dp), 0.98f) { wheels = !wheels }.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val name = month.month.getDisplayName(JTextStyle.FULL_STANDALONE, Locale.getDefault())
+                    .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                SwapText("$name ${month.year}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = cs.primary)
+                Spacer(Modifier.width(6.dp))
+                Chevron(Modifier.graphicsLayer { rotationZ = turn }, color = cs.primary, down = true)
+            }
+            if (!wheels) {
+                SIconButton(onClick = { go(pager.currentPage - 1) }) { Chevron(Modifier.graphicsLayer { rotationZ = 180f }, color = cs.onSurface) }
+                SIconButton(onClick = { go(pager.currentPage + 1) }) { Chevron(color = cs.onSurface) }
+            }
+        }
+        AnimatedContent(
+            targetState = wheels, label = "yearWheels",
+            transitionSpec = {
+                (fadeIn(fluid(0.28f)) + scaleIn(fluid(0.36f), initialScale = 0.94f)) togetherWith fadeOut(fluid(0.16f)) using
+                    SizeTransform(clip = false) { _, _ -> fluidSize(0.36f) }
+            }
+        ) { byYear ->
+            if (byYear) {
+                WheelBox(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Wheel(12, month.monthValue - 1, { i -> scope.launch { pager.scrollToPage(pageOf(YearMonth.of(month.year, i + 1))) } }, Modifier.weight(1.4f)) { i ->
+                        java.time.Month.of(i + 1).getDisplayName(JTextStyle.FULL_STANDALONE, Locale.getDefault())
+                            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                    }
+                    Wheel(YEARS, month.year - FIRST_YEAR, { i -> scope.launch { pager.scrollToPage(pageOf(YearMonth.of(FIRST_YEAR + i, month.monthValue))) } }, Modifier.weight(1f)) { "${FIRST_YEAR + it}" }
+                }
+            } else {
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        DayOfWeek.values().let { v -> v.drop(state.weekStartDay - 1) + v.take(state.weekStartDay - 1) }.forEach { d ->
+                            Text(
+                                d.getDisplayName(JTextStyle.NARROW, Locale.getDefault()), Modifier.weight(1f),
+                                textAlign = TextAlign.Center, color = cs.onSurfaceVariant, fontSize = 12.sp
+                            )
+                        }
+                    }
+                    HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().clipToBounds(), key = { it }) { page ->
+                        MonthGrid(state, base.plusMonths(page.toLong()), today, selected, min) { selected = it }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        PickButtons({ closeThen(it) }, onDismiss) {
+            val chosen = if (YearMonth.from(selected) == month || !wheels) selected
+            else month.atDay(minOf(selected.dayOfMonth, month.lengthOfMonth()))
+            onPick(if (min != null && chosen.isBefore(min)) min else chosen)
+        }
+    }
+}
+
+// ═══════════════ TaskActions ═══════════════
+
+@Composable
+private fun ActionRow(icon: String, label: String, value: String = "", onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().springClick(RectangleShape, 0.99f, onClick = onClick).heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LineIcon(icon, 20.dp, cs.primary)
+        Spacer(Modifier.width(14.dp))
+        Text(label, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (value.isNotEmpty()) Text(value, fontSize = 13.sp, color = cs.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+fun TaskActionsDialog(
+    task: Task, date: LocalDate, weekStartDay: Int, paused: Boolean, onDismiss: () -> Unit,
+    onMove: (LocalDate) -> Unit, onShift: (Int) -> Unit, onSkip: (List<LocalDate>) -> Unit,
+    onPause: (LocalDate) -> Unit, onResume: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    val springy = LocalSpringy.current
+    val today = LocalDate.now()
+    val tabs = listOfNotNull(
+        "Move", if (task.repeating || task.isTask) "Skip" else null, if (task.repeating) "Pause" else null
+    )
+    var tab by remember { mutableIntStateOf(0) }
+    PopDialog(onDismiss) { closeThen ->
+        DialogTitle(task.title)
+        Spacer(Modifier.height(4.dp))
+        Text(dayTitle(date, today), fontSize = 13.sp, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(16.dp))
+        if (tabs.size > 1) {
+            Segmented(tabs.map { tx(it) }, tab, { tab = it }, Modifier.padding(horizontal = 16.dp), live = true)
+            Spacer(Modifier.height(12.dp))
+        }
+        AnimatedContent(
+            targetState = tab, label = "actionsTab",
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                if (springy) {
+                    (slideInHorizontally(fluidOffset(0.36f)) { it * dir / 4 } + fadeIn(fluid(0.26f))) togetherWith
+                        (slideOutHorizontally(fluidOffset(0.32f)) { -it * dir / 4 } + fadeOut(fluid(0.16f))) using
+                        SizeTransform(clip = true) { _, _ -> fluidSize(0.36f) }
+                } else fadeIn(tween(120)) togetherWith fadeOut(tween(120))
+            }
+        ) { t ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = if (tabs.size == 3) 312.dp else 0.dp, max = 380.dp).verticalScroll(rememberScrollState())) {
+                val cards = cs.onSurface.copy(alpha = 0.05f)
+                CompositionLocalProvider(LocalCardColor provides cards) {
+                    when (tabs[t]) {
+                        "Move" -> MoveOptions(
+                            task, date, today, { d -> closeThen { onMove(d) } }, { n -> closeThen { onShift(n) } },
+                            { askDate(maxOf(date, today).plusDays(1), today) { d -> closeThen { onMove(d) } } }
+                        )
+                        "Skip" -> SkipOptions(task, date, weekStartDay) { list -> closeThen { onSkip(list) } }
+                        else -> PauseOptions(
+                            today, paused, { d -> closeThen { onPause(d) } }, { closeThen(onResume) },
+                            { askDate(today.plusDays(1), today) { d -> closeThen { onPause(d) } } }
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        DialogButton(tx("Cancel"), cs.onSurface.copy(alpha = 0.06f), cs.onSurface, Modifier.padding(horizontal = 16.dp).fillMaxWidth()) { closeThen(onDismiss) }
+    }
+}
+
+@Composable
+private fun MoveOptions(
+    task: Task, date: LocalDate, today: LocalDate, onMove: (LocalDate) -> Unit, onShift: (Int) -> Unit, onPick: () -> Unit
+) {
+    val tomorrow = today.plusDays(1)
+    val week = maxOf(date, today).plusDays(7)
+    if (task.repeating) GroupLabel(tx("Only this time"), Modifier.padding(top = 0.dp))
+    CardGroup(inset = 50.dp) {
+        if (date != today) ActionRow("home", tx("Today"), fmtDate(today)) { onMove(today) }
+        if (date != tomorrow) ActionRow("day", tx("Tomorrow"), fmtDate(tomorrow)) { onMove(tomorrow) }
+        ActionRow("week", tx("In a week"), fmtDate(week)) { onMove(week) }
+        ActionRow("event", tx("Pick a date"), onClick = onPick)
+    }
+    if (task.repeating) {
+        GroupLabel(tx("Whole schedule"))
+        CardGroup(inset = 50.dp) {
+            ActionRow("move", tx("1 day later")) { onShift(1) }
+            ActionRow("move", tx("1 week later")) { onShift(7) }
+        }
+    }
+}
+
+@Composable
+private fun SkipOptions(task: Task, date: LocalDate, weekStartDay: Int, onSkip: (List<LocalDate>) -> Unit) {
+    CardGroup(inset = 50.dp) {
+        if (!task.repeating) {
+            ActionRow("skip", tx("Skip this task")) { onSkip(listOf(task.date)) }
+        } else {
+            val three = remember(task, date) { task.nextOccurrences(date, 3) }
+            val weekEnd = weekStart(date, weekStartDay).plusDays(6)
+            val week = remember(task, date) { task.nextOccurrences(date, 7).filter { !it.isAfter(weekEnd) } }
+            ActionRow("skip", tx("Only this day"), fmtDate(date)) { onSkip(listOf(date)) }
+            if (three.size == 3) ActionRow("skip", tx("Next 3 times"), "→ ${fmtDate(three.last())}") { onSkip(three) }
+            if (week.size > 1) ActionRow("skip", tx("Rest of the week"), "→ ${fmtDate(weekEnd)}") { onSkip(week) }
+        }
+    }
+}
+
+@Composable
+private fun PauseOptions(
+    today: LocalDate, paused: Boolean, onPause: (LocalDate) -> Unit, onResume: () -> Unit, onPick: () -> Unit
+) {
+    CardGroup(inset = 50.dp) {
+        if (paused) ActionRow("move", tx("Resume"), onClick = onResume)
+        listOf(
+            tx("For 3 days") to today.plusDays(2), tx("For 1 week") to today.plusDays(6),
+            tx("For 2 weeks") to today.plusDays(13), tx("For 1 month") to today.plusMonths(1).minusDays(1)
+        ).forEach { (label, end) -> ActionRow("pause", label, "→ ${fmtDate(end)}") { onPause(end) } }
+        ActionRow("event", tx("Pick a date"), onClick = onPick)
+    }
+}
+
 // ═══════════════ CalendarScreen ═══════════════
 
 @Composable
@@ -472,17 +970,24 @@ fun CalendarPage(
     val ctx = LocalContext.current
     val springy = LocalSpringy.current
     val today = rememberToday()
+    val active by rememberUpdatedState(LocalScreenActive.current)
     val base = remember { YearMonth.from(today) }
     val pager = rememberPagerState(initialPage = MONTH_PAGES / 2) { MONTH_PAGES }
     val month by remember { derivedStateOf { base.plusMonths((pager.currentPage - MONTH_PAGES / 2).toLong()) } }
     var selected by remember { mutableStateOf(today) }
     val scope = rememberCoroutineScope()
+    var jumping by remember { mutableStateOf(false) }
     fun showMonth(m: YearMonth) {
         val page = MONTH_PAGES / 2 + ChronoUnit.MONTHS.between(base, m).toInt()
-        scope.launch { pager.animateScrollToPage(page, animationSpec = if (springy) fluid(0.5f) else tween(250)) }
+        scope.launch {
+            jumping = true
+            try { pager.animateScrollToPage(page, animationSpec = if (springy) fluid(0.5f) else tween(250)) } finally { jumping = false }
+        }
     }
     LaunchedEffect(today) { if (month != YearMonth.from(today)) showMonth(YearMonth.from(today)); selected = today }
+    val haptics = rememberHaptics()
     LaunchedEffect(selected) { onSelect(selected) }
+    LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.drop(1).collect { if (active && !jumping) haptics.step() } }
     val holidays = remember(selected.year, state.showHolidays, state.country) {
         if (state.showHolidays) Holidays.forYear(state.holidayCountry(), selected.year) else emptyMap<LocalDate, String>()
     }
@@ -510,7 +1015,7 @@ fun CalendarPage(
         val dragPanel = Modifier.pointerInput(Unit) {
             var last = 0f
             detectVerticalDragGestures(
-                onDragStart = { last = 0f },
+                onDragStart = { last = 0f; haptics.tick() },
                 onVerticalDrag = { change, dy ->
                     change.consume()
                     last = dy
@@ -526,16 +1031,14 @@ fun CalendarPage(
                 onDragCancel = { scope.launch { extra.animateTo(0f, fluid(0.42f, 0.12f)) } }
             )
         }
-        Column(Modifier.align(Alignment.TopCenter).onSizeChanged { gridPx = it.height }.statusBarsPadding().padding(horizontal = 14.dp).padding(top = 8.dp, bottom = 12.dp)) {
+        val backdrop = rememberBackdrop()
+        Column(Modifier.align(Alignment.TopCenter).backdropSource(backdrop).onSizeChanged { gridPx = it.height }.statusBarsPadding().padding(horizontal = 14.dp).padding(top = 8.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SIconButton(onClick = onMenu) { MenuIcon() }
                 Row(
                     Modifier.weight(1f).springClick(RShape(12.dp), 0.97f) {
                         val d0 = if (YearMonth.from(selected) == month) selected else month.atDay(1)
-                        android.app.DatePickerDialog(
-                            ctx, { _, y, mo, d -> val pick = LocalDate.of(y, mo + 1, d); selected = pick; showMonth(YearMonth.from(pick)) },
-                            d0.year, d0.monthValue - 1, d0.dayOfMonth
-                        ).show()
+                        askDate(d0) { pick -> selected = pick; showMonth(YearMonth.from(pick)) }
                     }.padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -586,8 +1089,9 @@ fun CalendarPage(
                 val pl = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(constraints.maxWidth, h))
                 layout(constraints.maxWidth, h) { pl.place(0, 0) }
             }
-                .then(if (isDarkUi()) Modifier else Modifier.softShadow(panelShape, 18.dp)).clip(panelShape).background(cs.background)
-                .fadingEdge(top = true, radius = 28.dp)
+                .then(if (isDarkUi()) Modifier else Modifier.softShadow(panelShape, 18.dp))
+                .glass(panelShape, cs.background, backdrop, panel = true, overhang = 2.dp, airy = true, edge = GlassEdge.TOP, shift = { extra.value; Offset.Zero })
+                .then(if (LocalGlass.current.on) Modifier else Modifier.fadingEdge(top = true, radius = 28.dp))
         ) {
             Column(Modifier.fillMaxSize()) {
                 Box(
@@ -603,6 +1107,7 @@ fun CalendarPage(
                         onDragEnd = {
                             val step = when { total < -64.dp.toPx() -> 1; total > 64.dp.toPx() -> -1; else -> 0 }
                             if (step != 0) {
+                                haptics.step()
                                 val nd = selected.plusDays(step.toLong())
                                 selected = nd
                                 if (YearMonth.from(nd) != month) showMonth(YearMonth.from(nd))
@@ -677,8 +1182,8 @@ fun DayList(
                 }
             }
         }
-        items(events, key = { "ev_" + it.first.id }) { (t, s) ->
-            EventRow(t, s, date, onOpen = { onOpen(t) }, modifier = if (springy) Modifier.animateItem() else Modifier)
+        itemsIndexed(events, key = { _, it -> "ev_" + it.first.id }) { i, (t, s) ->
+            SwipeRow(t, s, if (springy) Modifier.animateItem() else Modifier) { EventRow(t, s, date, onOpen = { onOpen(t) }, order = i + 1) }
         }
         if (tasks.isEmpty() && events.isEmpty() && deadlines.isEmpty()) {
             item(key = "empty") {
@@ -687,17 +1192,18 @@ fun DayList(
                 }
             }
         }
-        items(tasks, key = { it.id }) { t ->
-            TaskRow(
-                t, state.isDone(t, date), springy,
-                onToggle = { onToggle(t, date) }, onOpen = { onOpen(t) },
-                skipped = state.isSkipped(t, date),
-                toggleEnabled = !date.isAfter(today),
-                modifier = if (springy) Modifier.animateItem() else Modifier
-            )
+        itemsIndexed(tasks, key = { _, it -> it.id }) { i, t ->
+            SwipeRow(t, date, if (springy) Modifier.animateItem() else Modifier) {
+                TaskRow(
+                    t, state.isDone(t, date), springy,
+                    onToggle = { onToggle(t, date) }, onOpen = { onOpen(t) },
+                    skipped = state.isSkipped(t, date),
+                    toggleEnabled = !date.isAfter(today), order = events.size + i + 1
+                )
+            }
         }
-        items(deadlines, key = { "dl_" + it.id }) { t ->
-            DeadlineRow(t, onOpen = { onOpen(t) }, modifier = if (springy) Modifier.animateItem() else Modifier)
+        itemsIndexed(deadlines, key = { _, it -> "dl_" + it.id }) { i, t ->
+            SwipeRow(t, t.date, if (springy) Modifier.animateItem() else Modifier) { DeadlineRow(t, onOpen = { onOpen(t) }, order = events.size + tasks.size + i + 1) }
         }
     }
     }
@@ -709,8 +1215,11 @@ fun monthRows(m: YearMonth, weekStart: Int): Int {
 }
 
 @Composable
-fun MonthGrid(state: AppState, m: YearMonth, today: LocalDate, selected: LocalDate, onSelect: (LocalDate) -> Unit) {
+fun MonthGrid(
+    state: AppState, m: YearMonth, today: LocalDate, selected: LocalDate, min: LocalDate? = null, onSelect: (LocalDate) -> Unit
+) {
     val cs = MaterialTheme.colorScheme
+    val look = glassLook()
     val springy = LocalSpringy.current
     val haptics = rememberHaptics()
     val holidays = remember(m.year, state.showHolidays, state.country) {
@@ -745,7 +1254,7 @@ fun MonthGrid(state: AppState, m: YearMonth, today: LocalDate, selected: LocalDa
                 val cw = size.width / 7f
                 val ch = size.height / 6f
                 val day = (pos.y / ch).toInt() * 7 + (pos.x / cw).toInt() - offset + 1
-                if (day in 1..len) { haptics.tick(); pick(m.atDay(day)) }
+                if (day in 1..len && (min == null || !m.atDay(day).isBefore(min))) { haptics.tick(); pick(m.atDay(day)) }
             }
         }
     ) {
@@ -754,10 +1263,10 @@ fun MonthGrid(state: AppState, m: YearMonth, today: LocalDate, selected: LocalDa
         val radius = minOf(20.dp.toPx(), cw / 2f, ch / 2f)
         val q = show.value
         if (q > 0.01f) {
-            drawCircle(
-                cs.primary.copy(alpha = q.coerceIn(0f, 1f)), radius * (0.55f + 0.45f * q),
-                Offset(cw * (col.value + 0.5f), ch * (row.value + 0.5f))
-            )
+            val spot = Offset(cw * (col.value + 0.5f), ch * (row.value + 0.5f))
+            val rr = radius * (0.55f + 0.45f * q)
+            drawHalo(look, cs.primary.copy(alpha = q.coerceIn(0f, 1f)), spot - Offset(rr, rr), Size(rr * 2f, rr * 2f), rr, 9.dp.toPx())
+            drawGlassCircle(look, cs.primary.copy(alpha = q.coerceIn(0f, 1f)), rr, spot)
         }
         for (day in 1..len) {
             val idx = offset + day - 1
@@ -765,6 +1274,7 @@ fun MonthGrid(state: AppState, m: YearMonth, today: LocalDate, selected: LocalDa
             val isSel = idx == selIndex
             val holiday = date in holidays
             val color = when {
+                min != null && date.isBefore(min) -> cs.onSurface.copy(alpha = 0.25f)
                 isSel && q > 0.5f -> cs.onPrimary
                 date == today -> cs.primary
                 holiday -> RED
@@ -882,7 +1392,134 @@ private fun PickText(text: String, onClick: () -> Unit, modifier: Modifier = Mod
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+class SheetMotion(private val scope: kotlinx.coroutines.CoroutineScope, private val springy: Boolean) {
+    var open by mutableFloatStateOf(0f)
+    var drag by mutableFloatStateOf(0f)
+    var height by mutableIntStateOf(0)
+    private var job: kotlinx.coroutines.Job? = null
+    private var closing = false
+    val shown: Float get() = if (height <= 0) 0f else (open * (1f - drag / height)).coerceIn(0f, 1f)
+
+    private suspend fun run(from: Float, to: Float, velocity: Float, seconds: Float, set: (Float) -> Unit) =
+        animate(from, to, velocity, if (springy) fluid(seconds) else tween(180)) { v, _ -> set(v); GlassMotion.hold(200L) }
+
+    fun start() {
+        job = scope.launch { run(open, 1f, 0f, 0.4f) { open = it } }
+    }
+
+    fun dragBy(delta: Float): Float {
+        if (closing) return 0f
+        job?.cancel()
+        open = 1f
+        val old = drag
+        drag = (drag + delta).coerceAtLeast(0f)
+        return drag - old
+    }
+
+    fun release(velocity: Float, onDismiss: () -> Unit) {
+        if (closing) return
+        if (drag > height * 0.32f || velocity > 1500f) onDismiss()
+        else job = scope.launch { run(drag, 0f, velocity, 0.32f) { drag = it.coerceAtLeast(0f) } }
+    }
+
+    fun close(done: () -> Unit) {
+        if (closing) return
+        closing = true
+        job?.cancel()
+        job = scope.launch {
+            try {
+                run(drag, height.toFloat(), 0f, 0.3f) { drag = it.coerceAtLeast(0f) }
+            } finally {
+                done()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InSheet(
+    motion: SheetMotion, color: Color, shape: RoundedCornerShape, back: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val dismiss by rememberUpdatedState(onDismiss)
+    val block = remember { MutableInteractionSource() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(motion) {
+        snapshotFlow { motion.height }.first { it > 0 }
+        withFrameNanos { }
+        motion.start()
+    }
+    DisposableEffect(Unit) { onDispose { keyboard?.hide() } }
+    PredictiveBackHandler(enabled = back) { progress ->
+        try {
+            progress.collect { e -> motion.drag = e.progress * motion.height * 0.12f }
+            dismiss()
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            motion.release(0f) {}
+            throw e
+        }
+    }
+    val conn = remember(motion) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (available.y < 0f && motion.drag > 0f) Offset(0f, motion.dragBy(available.y)) else Offset.Zero
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (available.y > 0f && source == NestedScrollSource.UserInput) Offset(0f, motion.dragBy(available.y)) else Offset.Zero
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (motion.drag <= 0f) return Velocity.Zero
+                motion.release(available.y) { dismiss() }
+                return available
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { alpha = motion.shown }.background(Color.Black.copy(alpha = 0.42f))
+                .clickable(interactionSource = block, indication = null) { dismiss() }
+        )
+        Box(Modifier.fillMaxSize().imePadding()) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .onSizeChanged { motion.height = it.height }
+                    .graphicsLayer {
+                        val t = motion.open.coerceIn(0f, 1f)
+                        translationY = (1f - t) * motion.height + motion.drag
+                        alpha = if (motion.height > 0) 1f else 0f
+                    }
+                    .nestedScroll(conn)
+                    .draggable(
+                        rememberDraggableState { motion.dragBy(it) }, Orientation.Vertical,
+                        onDragStopped = { v -> motion.release(v) { dismiss() } }
+                    )
+            ) {
+                val live = glassLive()
+                Box(
+                    Modifier.matchParentSize().graphicsLayer { }.then(
+                        if (live) Modifier.glass(
+                            shape, color, panel = true, overhang = 2.dp, edge = GlassEdge.TOP,
+                            shift = { motion.open; motion.drag; Offset.Zero }
+                        ) else Modifier.clip(shape).background(color)
+                    )
+                )
+                CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
+                    Column(
+                        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier.padding(top = 10.dp, bottom = 2.dp).size(36.dp, 4.dp)
+                                .clip(RShape(2.dp)).background(cs.onSurfaceVariant.copy(alpha = 0.35f))
+                        )
+                        content()
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun TaskSheet(
     initial: Task, isNew: Boolean, overdue: Boolean, paused: Boolean,
@@ -891,28 +1528,17 @@ fun TaskSheet(
     onPauseUntil: ((Task, LocalDate) -> Unit)? = null, onResume: ((Task) -> Unit)? = null,
     onDismissOverdue: ((Task) -> Unit)? = null,
     onMoveTomorrow: ((Task) -> Unit)? = null, onShiftAll: ((Task) -> Unit)? = null,
-    onProgress: (Float) -> Unit = {}
+    onProgress: (Float) -> Unit = {}, onAutosave: ((Task) -> Unit)? = null
 ) {
     val ctx = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetScope = rememberCoroutineScope()
-    var closing by remember { mutableStateOf(false) }
-    fun closeThen(action: () -> Unit) {
-        if (closing) return
-        closing = true
-        sheetScope.launch { runCatching { sheetState.hide() } }.invokeOnCompletion { action() }
-    }
-    val rootView = LocalView.current
-    var sheetH by remember { mutableIntStateOf(0) }
-    val progress by rememberUpdatedState(onProgress)
-    LaunchedEffect(sheetState) {
-        snapshotFlow { runCatching { sheetState.requireOffset() }.getOrNull() }.collect { off ->
-            val h = sheetH
-            if (off != null && h > 0) progress(((rootView.rootView.height - off) / h).coerceIn(0f, 1f))
-        }
-    }
     val cs = MaterialTheme.colorScheme
     val springy = LocalSpringy.current
+    val motion = remember { SheetMotion(sheetScope, springy) }
+    fun closeThen(action: () -> Unit) = motion.close(action)
+    val rootView = LocalView.current
+    val progress by rememberUpdatedState(onProgress)
+    LaunchedEffect(motion) { snapshotFlow { motion.shown }.collect { progress(it) } }
     val startMode = when {
         !initial.repeating -> Mode.ONCE
         initial.weekdays != 0 -> Mode.WEEKDAYS
@@ -925,6 +1551,8 @@ fun TaskSheet(
     var title by remember { mutableStateOf(initial.title) }
     var desc by remember { mutableStateOf(initial.description) }
     var editDesc by remember { mutableStateOf(false) }
+    var savedTask by remember { mutableStateOf(initial) }
+    val autosaveTo by rememberUpdatedState(onAutosave)
     var mode by remember { mutableStateOf(startMode) }
     var detailsVisible by remember { mutableStateOf(isNew) }
     var intervalText by remember { mutableStateOf(initial.interval.toString()) }
@@ -940,6 +1568,12 @@ fun TaskSheet(
     var alerts by remember { mutableStateOf(initial.alerts) }
     var alertsTouched by remember { mutableStateOf(!isNew) }
     var deadline by remember { mutableStateOf(initial.deadline) }
+    var calendar by remember { mutableStateOf(initial.calendar) }
+    var paint by remember { mutableIntStateOf(-1) }
+    val haptics = rememberHaptics()
+    val calendars = LocalCalendars.current
+    val sheetBackdrop = rememberBackdrop()
+    val sheetLive = glassLive()
     var showPicker by remember { mutableStateOf(false) }
     var askDelete by remember { mutableStateOf(false) }
 
@@ -970,21 +1604,15 @@ fun TaskSheet(
             Kind.TASK -> { if (was == Kind.BIRTHDAY) mode = Mode.ONCE }
         }
         if (k != Kind.EVENT) { endDate = date }
+        if (k == Kind.BIRTHDAY && calendar == CAL_MAIN) calendar = CAL_BIRTHDAYS
+        else if (k != Kind.BIRTHDAY && calendar == CAL_BIRTHDAYS) calendar = CAL_MAIN
         refreshAlerts()
     }
     fun pickDate(d0: LocalDate, min: LocalDate? = null, onPick: (LocalDate) -> Unit) {
-        val dlg = android.app.DatePickerDialog(
-            ctx, { _, y, mo, d -> onPick(LocalDate.of(y, mo + 1, d)) }, d0.year, d0.monthValue - 1, d0.dayOfMonth
-        )
-        if (min != null) dlg.datePicker.minDate = min.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-        dlg.show()
+        askDate(d0, min, if (sheetLive) sheetBackdrop else null, onPick)
     }
     fun pickTime(t0: LocalTime, onPick: (LocalTime) -> Unit) {
-        android.app.TimePickerDialog(ctx, { _, h, mi -> onPick(LocalTime.of(h, mi)) }, t0.hour, t0.minute, true).show()
-    }
-    fun pickPauseEnd() {
-        val tomorrow = LocalDate.now().plusDays(1)
-        pickDate(tomorrow, tomorrow) { d -> closeThen { onPauseUntil?.invoke(initial, d) } }
+        askTime(t0, if (sheetLive) sheetBackdrop else null, onPick)
     }
     fun build(): Task {
         val event = kind == Kind.EVENT
@@ -1003,7 +1631,8 @@ fun TaskSheet(
             spanDays = if (event) ChronoUnit.DAYS.between(date, endDate).toInt().coerceIn(0, 60) else 0,
             location = if (event) location.trim() else "",
             alerts = alerts.distinct().sorted(),
-            deadline = if (kind == Kind.TASK && mode == Mode.ONCE) deadline?.takeIf { it.isAfter(date) } else null
+            deadline = if (kind == Kind.TASK && mode == Mode.ONCE) deadline?.takeIf { it.isAfter(date) } else null,
+            calendar = calendar
         )
     }
 
@@ -1027,7 +1656,7 @@ fun TaskSheet(
                 .joinToString(", ") { it.getDisplayName(JTextStyle.SHORT, Locale.getDefault()) }
         }
     }
-    val fadeSpec: FiniteAnimationSpec<Float> = if (springy) spring(stiffness = 500f) else tween(120)
+    val fadeSpec: FiniteAnimationSpec<Float> = if (springy) spring(stiffness = 800f) else tween(120)
     val slideSpec: FiniteAnimationSpec<IntOffset> =
         if (springy) fluidOffset(0.42f, 0.1f) else snap()
     val sizeSpec: FiniteAnimationSpec<IntSize> =
@@ -1038,7 +1667,26 @@ fun TaskSheet(
     val chipOut = if (springy) fadeOut(fluid(0.18f)) + scaleOut(fluid(0.26f), targetScale = 0.8f) else fadeOut(tween(120))
     val grow = Modifier.animateContentSize(if (springy) fluidSize(0.36f) else tween(150))
     val iconTint = cs.onSurfaceVariant
-    val canSave = title.isNotBlank() && (mode != Mode.WEEKDAYS || days != 0)
+    fun valid() = title.isNotBlank() && (mode != Mode.WEEKDAYS || days != 0)
+    val canSave = valid()
+    fun autosave() {
+        val save = autosaveTo ?: return
+        if (!valid()) return
+        val t = build()
+        if (t == savedTask) return
+        savedTask = t
+        save(t)
+    }
+    fun current(): Task { autosave(); return savedTask }
+    fun pickPauseEnd() {
+        val tomorrow = LocalDate.now().plusDays(1)
+        pickDate(tomorrow, tomorrow) { d -> val t = current(); closeThen { onPauseUntil?.invoke(t, d) } }
+    }
+    LaunchedEffect(Unit) {
+        if (isNew) return@LaunchedEffect
+        snapshotFlow { if (valid()) build() else null }.drop(1).collectLatest { delay(AUTOSAVE_MS); autosave() }
+    }
+    DisposableEffect(Unit) { onDispose { autosave() } }
     val bellIcon: @Composable () -> Unit = { Icon(Icons.Default.Notifications, null, tint = iconTint, modifier = Modifier.size(22.dp)) }
     fun setAllDay(v: Boolean) {
         allDay = v
@@ -1051,28 +1699,21 @@ fun TaskSheet(
     }
 
     val sheetDark = isDarkUi()
-    CompositionLocalProvider(LocalCardColor provides if (sheetDark) cs.surfaceContainerHigh else cs.surface) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !editDesc),
-            containerColor = if (sheetDark) cs.surface else cs.background,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = {
-                Box(
-                    Modifier.padding(top = 10.dp, bottom = 2.dp).size(36.dp, 4.dp)
-                        .clip(RShape(2.dp)).background(cs.onSurfaceVariant.copy(alpha = 0.35f))
-                )
-            }
-        ) {
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetColor = if (sheetDark) cs.surface else cs.background
+    CompositionLocalProvider(
+        LocalCardColor provides (if (sheetDark) cs.surfaceContainerHigh else cs.surface), LocalAmbient provides null
+    ) {
+        InSheet(motion, sheetColor, sheetShape, back = !editDesc, onDismiss = { autosave(); closeThen(onDismiss) }) {
             val dens = LocalDensity.current
             val handlePx = with(dens) { 16.dp.roundToPx() }
             val statusTop = WindowInsets.statusBars.getTop(dens)
             val bottomInset = maxOf(WindowInsets.ime.getBottom(dens), WindowInsets.navigationBars.getBottom(dens))
             val maxH = with(dens) { (rootView.rootView.height - statusTop - handlePx - bottomInset).coerceAtLeast(0).toDp() - 8.dp }
+            CompositionLocalProvider(LocalBackdrop provides if (sheetLive) sheetBackdrop else null) {
             AnimatedContent(
                 targetState = editDesc, label = "descPane",
-                modifier = Modifier.onSizeChanged { sheetH = it.height + handlePx },
+                modifier = Modifier.backdropSource(sheetBackdrop),
                 transitionSpec = {
                     val dir = if (targetState) 1 else -1
                     if (springy) {
@@ -1085,7 +1726,8 @@ fun TaskSheet(
             if (editing) {
                 DescriptionPane(
                     desc, title, onDone = { desc = it; editDesc = false },
-                    modifier = Modifier.fillMaxWidth().height(maxH)
+                    modifier = Modifier.fillMaxWidth().height(maxH),
+                    onChange = { desc = it }
                 )
             } else {
                 Column(
@@ -1095,38 +1737,35 @@ fun TaskSheet(
                 ) {
                     var menuOpen by remember { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                        STextButton(onClick = { closeThen(onDismiss) }) { Text(tx("Cancel")) }
+                        if (isNew) STextButton(onClick = { closeThen(onDismiss) }) { Text(tx("Cancel")) }
+                        else Spacer(Modifier.width(SHEET_SIDE))
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             SwapText(kindLabel(kind), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         }
                         if (!isNew && initial.isTask) {
                             Box {
                                 SIconButton(onClick = { menuOpen = true }) { MoreIcon(cs.onSurface) }
-                                DropdownMenu(
-                                    expanded = menuOpen, onDismissRequest = { menuOpen = false },
-                                    containerColor = elevatedColor(), shape = RoundedCornerShape(18.dp), shadowElevation = 3.dp,
-                                border = menuBorder()
-                                ) {
+                                SMenu(menuOpen, { menuOpen = false }) {
                                     if (overdue) {
-                                        SheetMenuItem(tx("Move to today")) { menuOpen = false; closeThen { onSave(initial.copy(date = LocalDate.now())) } }
-                                        SheetMenuItem(tx("Dismiss")) { menuOpen = false; closeThen { onDismissOverdue?.invoke(initial) } }
+                                        SheetMenuItem(tx("Move to today")) { menuOpen = false; val t = current(); closeThen { onSave(t.copy(date = LocalDate.now())) } }
+                                        SheetMenuItem(tx("Dismiss")) { menuOpen = false; val t = current(); closeThen { onDismissOverdue?.invoke(t) } }
                                     }
                                     if (initial.repeating) {
-                                        if (paused) SheetMenuItem(tx("Resume")) { menuOpen = false; closeThen { onResume?.invoke(initial) } }
+                                        if (paused) SheetMenuItem(tx("Resume")) { menuOpen = false; val t = current(); closeThen { onResume?.invoke(t) } }
                                         else {
-                                            SheetMenuItem(tx("Skip today")) { menuOpen = false; closeThen { onSkipToday?.invoke(initial) } }
+                                            SheetMenuItem(tx("Skip today")) { menuOpen = false; val t = current(); closeThen { onSkipToday?.invoke(t) } }
                                             SheetMenuItem(tx("Pause until…")) { menuOpen = false; pickPauseEnd() }
                                         }
                                     }
-                                    SheetMenuItem(tx("Move to tomorrow")) { menuOpen = false; closeThen { onMoveTomorrow?.invoke(initial) } }
+                                    SheetMenuItem(tx("Move to tomorrow")) { menuOpen = false; val t = current(); closeThen { onMoveTomorrow?.invoke(t) } }
                                     if (initial.repeating) {
-                                        SheetMenuItem(tx("Shift all +1 day")) { menuOpen = false; closeThen { onShiftAll?.invoke(initial) } }
-                                        SheetMenuItem(tx("Stats")) { menuOpen = false; closeThen { onStats?.invoke(initial) } }
+                                        SheetMenuItem(tx("Shift all +1 day")) { menuOpen = false; val t = current(); closeThen { onShiftAll?.invoke(t) } }
+                                        SheetMenuItem(tx("Stats")) { menuOpen = false; val t = current(); closeThen { onStats?.invoke(t) } }
                                     }
                                 }
                             }
                         }
-                        STextButton(enabled = canSave, onClick = { val t = build(); closeThen { onSave(t) } }) {
+                        STextButton(enabled = canSave, onClick = { val t = build(); savedTask = t; closeThen { onSave(t) } }) {
                             Text(if (isNew) tx("Add") else tx("Save"))
                         }
                     }
@@ -1142,7 +1781,7 @@ fun TaskSheet(
                             decorationBox = { inner ->
                                 Box {
                                     if (title.isEmpty()) {
-                                        Text(tx("Add title"), fontSize = 22.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant.copy(alpha = 0.7f))
+                                        Text(titleHint(kind), fontSize = 22.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant.copy(alpha = 0.7f))
                                     }
                                     inner()
                                 }
@@ -1189,15 +1828,12 @@ fun TaskSheet(
                                     Text(repeatText, fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Chevron(down = true)
                                 }
-                                DropdownMenu(
-                                    expanded = repeatOpen, onDismissRequest = { repeatOpen = false },
-                                    containerColor = elevatedColor(), shape = RoundedCornerShape(18.dp), shadowElevation = 3.dp,
-                                border = menuBorder()
-                                ) {
+                                SMenu(repeatOpen, { repeatOpen = false }) {
                                     Mode.values().forEach { m ->
                                         DropdownMenuItem(
                                             text = { Text(modeNames.getValue(m), color = if (m == mode) cs.primary else cs.onSurface) },
                                             trailingIcon = if (m == mode) ({ Icon(Icons.Default.Check, null, tint = cs.primary, modifier = Modifier.size(18.dp)) }) else null,
+                                            modifier = Modifier.menuPick(m == mode),
                                             onClick = {
                                                 mode = m
                                                 if (m == Mode.MONTHLY || m == Mode.YEARLY) intervalText = "1"
@@ -1224,14 +1860,26 @@ fun TaskSheet(
                                     ) { m ->
                                         when (m) {
                                             Mode.ONCE -> Spacer(Modifier.height(1.dp))
-                                            Mode.WEEKDAYS -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Mode.WEEKDAYS -> Row(
+                                                Modifier.fillMaxWidth().slideSelect(
+                                                    Unit, onHold = { on -> paint = if (on) -1 else paint },
+                                                    onMove = { x ->
+                                                        val bit = 1 shl (x / size.width * 7f).toInt().coerceIn(0, 6)
+                                                        val was = days and bit != 0
+                                                        if (paint < 0) paint = if (was) 0 else 1
+                                                        if (was != (paint == 1)) { days = days xor bit; haptics.step() }
+                                                    },
+                                                    onEnd = {}
+                                                ),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
                                                 DayOfWeek.values().forEach { d ->
                                                     val bit = 1 shl (d.value - 1)
                                                     val on = (days and bit) != 0
                                                     val bg by animateColorAsState(if (on) cs.primary else cs.onSurface.copy(alpha = 0.06f), label = "wd")
                                                     val fg by animateColorAsState(if (on) cs.onPrimary else cs.onSurface, label = "wdt")
                                                     Box(
-                                                        Modifier.size(36.dp).springClick(RShape(12.dp), 0.85f) { days = days xor bit }.background(bg),
+                                                        Modifier.size(36.dp).springClick(RShape(12.dp), 0.85f) { days = days xor bit }.glassBox(RShape(12.dp), bg, accent = on),
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Text(d.getDisplayName(JTextStyle.NARROW, Locale.getDefault()), color = fg, fontWeight = FontWeight.Medium)
@@ -1331,11 +1979,7 @@ fun TaskSheet(
                                 icon = if (alerts.isEmpty()) bellIcon else null,
                                 onClick = { alertMenu = true }
                             ) { Text(tx("Add notification"), fontSize = 16.sp, color = cs.primary, fontWeight = FontWeight.Medium) }
-                            DropdownMenu(
-                                expanded = alertMenu, onDismissRequest = { alertMenu = false },
-                                containerColor = elevatedColor(), shape = RoundedCornerShape(18.dp), shadowElevation = 3.dp,
-                                border = menuBorder()
-                            ) {
+                            SMenu(alertMenu, { alertMenu = false }) {
                                 val options = if (allDay) listOf(0, 1440, 10080) else listOf(0, 5, 10, 15, 30, 60, 1440)
                                 options.filter { it !in alerts }.forEach { o ->
                                     DropdownMenuItem(
@@ -1349,20 +1993,35 @@ fun TaskSheet(
 
                     Spacer(Modifier.height(12.dp))
                     CardGroup(grow, inset = 56.dp) {
+                        val cal = calendars.find { it.id == calendar } ?: calendars.first()
+                        var calendarMenu by remember { mutableStateOf(false) }
+                        Box {
+                            EditRow(icon = { LineIcon("layers", 21.dp, calendarColor(cal)) }, onClick = { calendarMenu = true }) {
+                                Text(calendarName(cal), fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Chevron(down = true)
+                            }
+                            SMenu(calendarMenu, { calendarMenu = false }) {
+                                calendars.forEach { c ->
+                                    DropdownMenuItem(
+                                        leadingIcon = { Box(Modifier.size(12.dp).clip(CircleShape).background(calendarColor(c))) },
+                                        text = { Text(calendarName(c), color = if (c.id == cal.id) cs.primary else cs.onSurface) },
+                                        trailingIcon = if (c.id == cal.id) ({ Icon(Icons.Default.Check, null, tint = cs.primary, modifier = Modifier.size(18.dp)) }) else null,
+                                        modifier = Modifier.menuPick(c.id == cal.id),
+                                        onClick = { calendar = c.id; calendarMenu = false }
+                                    )
+                                }
+                            }
+                        }
                         var colorMenu by remember { mutableStateOf(false) }
                         Box {
                             EditRow(
-                                icon = { Box(Modifier.padding(start = 2.dp).size(18.dp).clip(CircleShape).background(color?.let { Color(it) } ?: cs.primary)) },
+                                icon = { Box(Modifier.padding(start = 2.dp).size(18.dp).clip(CircleShape).background(color?.let { Color(it) } ?: calendarColor(cal))) },
                                 onClick = { colorMenu = true }
                             ) {
                                 Text(if (color == null) tx("Default color") else tx("Color"), fontSize = 16.sp, modifier = Modifier.weight(1f))
                                 Chevron(down = true)
                             }
-                            DropdownMenu(
-                                expanded = colorMenu, onDismissRequest = { colorMenu = false },
-                                containerColor = elevatedColor(), shape = RoundedCornerShape(18.dp), shadowElevation = 3.dp,
-                                border = menuBorder()
-                            ) {
+                            SMenu(colorMenu, { colorMenu = false }) {
                                 val presets = TASK_COLORS.map { it.toArgb() }
                                 (listOf<Color?>(null) + TASK_COLORS).chunked(5).forEachIndexed { index, rowColors ->
                                     Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1405,6 +2064,7 @@ fun TaskSheet(
                 }
             }
             }
+            }
         }
     }
 
@@ -1415,7 +2075,7 @@ fun TaskSheet(
             onPick = { color = it; showPicker = false }
         )
     }
-    if (askDelete && onDelete != null) {
+    if (askDelete && onDelete != null) CompositionLocalProvider(LocalBackdrop provides if (sheetLive) sheetBackdrop else null) {
         CDialog(
             title = if (initial.isTask) tx("Delete repeating task?") else tx("Delete all occurrences?"),
             text = if (initial.isTask) "“${initial.title}” disappears from every day. Days you already finished stay in your export history."
@@ -1447,12 +2107,12 @@ fun ExpandIcon(size: Dp, color: Color) {
 }
 
 @Composable
-fun DescriptionPane(initial: String, title: String, onDone: (String) -> Unit, modifier: Modifier = Modifier) {
+fun DescriptionPane(
+    initial: String, title: String, onDone: (String) -> Unit, modifier: Modifier = Modifier, onChange: (String) -> Unit = {}
+) {
     val cs = MaterialTheme.colorScheme
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
-    val focus = remember { FocusRequester() }
     val done by rememberUpdatedState(onDone)
-    LaunchedEffect(Unit) { delay(220); runCatching { focus.requestFocus() } }
     BackHandler { done(text.text) }
     Column(modifier.padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1464,21 +2124,21 @@ fun DescriptionPane(initial: String, title: String, onDone: (String) -> Unit, mo
                 }
             }
             Box(
-                Modifier.springClick(RShape(18.dp), 0.94f) { done(text.text) }.background(cs.primary)
+                Modifier.springClick(RShape(18.dp), 0.94f) { done(text.text) }.glassBox(RShape(18.dp), cs.primary, accent = true)
                     .padding(horizontal = 18.dp, vertical = 9.dp)
             ) { Text(tx("Done"), color = cs.onPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
         }
         Spacer(Modifier.height(6.dp))
         Box(
-            Modifier.weight(1f).fillMaxWidth().padding(bottom = 12.dp).clip(CardShape).background(cardColor())
+            Modifier.weight(1f).fillMaxWidth().padding(bottom = 12.dp).clip(CardShape).glassBox(CardShape, cardColor())
                 .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
             BasicTextField(
-                value = text, onValueChange = { text = it },
+                value = text, onValueChange = { if (it.text != text.text) onChange(it.text); text = it },
                 textStyle = TextStyle(color = cs.onSurface, fontSize = 17.sp, lineHeight = 26.sp),
                 cursorBrush = SolidColor(cs.primary),
                 keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxSize().focusRequester(focus),
+                modifier = Modifier.fillMaxSize(),
                 decorationBox = { inner ->
                     Box {
                         if (text.text.isEmpty()) Text(tx("Write anything…"), fontSize = 17.sp, color = cs.onSurfaceVariant.copy(alpha = 0.7f))
@@ -1489,6 +2149,9 @@ fun DescriptionPane(initial: String, title: String, onDone: (String) -> Unit, mo
         }
     }
 }
+
+private const val AUTOSAVE_MS = 400L
+private val SHEET_SIDE = 64.dp
 
 // ═══════════════ Onboarding ═══════════════
 
@@ -1556,7 +2219,7 @@ private fun StepPage(
     val cs = MaterialTheme.colorScheme
     Column(modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         Spacer(Modifier.height(36.dp))
-        Box(Modifier.size(64.dp).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) { icon() }
+        Box(Modifier.size(64.dp).clip(CircleShape).glassBox(CircleShape, cs.primaryContainer, accent = true), contentAlignment = Alignment.Center) { icon() }
         Spacer(Modifier.height(22.dp))
         Text(title, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -1577,7 +2240,7 @@ private fun StatusLine(ok: Boolean, yes: String, no: String) {
         Row(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (ok) yes else no, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             val c by animateColorAsState(if (ok) GREEN else cs.onSurface.copy(alpha = 0.15f), label = "status")
-            Box(Modifier.size(22.dp).clip(CircleShape).background(c), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(22.dp).clip(CircleShape).glassBox(CircleShape, c, accent = true), contentAlignment = Alignment.Center) {
                 if (ok) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
             }
         }
@@ -1631,7 +2294,7 @@ fun RepeatSection(title: String, tasks: List<Task>, state: AppState, today: Loca
             ) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.padding(end = 10.dp).size(10.dp).clip(CircleShape).background(t.color?.let { Color(it) } ?: cs.primary))
+                        Box(Modifier.padding(end = 10.dp).size(10.dp).clip(CircleShape).background(taskColor(t) ?: cs.primary))
                         Text(t.title, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(4.dp))
