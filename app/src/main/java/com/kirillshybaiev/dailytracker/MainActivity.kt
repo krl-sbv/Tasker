@@ -195,7 +195,8 @@ class MainActivity : ComponentActivity() {
 
 private val ROOTS = setOf(0, 7, 8)
 private val SETTINGS_CHILDREN = setOf(2, 4, 5, 6)
-private const val SHEET_BLUR = 12f
+private const val SHEET_ZOOM = 0.07f
+private val SHEET_CORNER = 28.dp
 private const val DRAWER_BLUR = 6f
 private const val WARM_IDLE_MS = 2500L
 private val TODAY_CHILDREN = setOf(1, 3)
@@ -480,11 +481,27 @@ fun App(vm: TrackerViewModel, resumes: StateFlow<Int>) {
                         openDrag, Orientation.Horizontal, enabled = overlay == 0 && !sheetOpen,
                         onDragStarted = { drawer.stop() }, onDragStopped = { v -> drawer.settle(v / drawerPx) }
                     )
+                    .drawBehind { if (sheetP > 0.001f) drawRect(Color.Black) }
                     .graphicsLayer {
                         val d = drawer.p
                         val q = 1f - pv
                         translationX = d * drawerPx * 0.16f * q
-                        val r = if (state.glass.on) 0f else maxOf(SHEET_BLUR * sheetP, DRAWER_BLUR * d * q)
+                        val z = sheetP.coerceIn(0f, 1f)
+                        if (z > 0.001f) {
+                            val sc = 1f - SHEET_ZOOM * z
+                            scaleX = sc
+                            scaleY = sc
+                            compositingStrategy = CompositingStrategy.Offscreen
+                            shape = RoundedCornerShape(SHEET_CORNER * z)
+                            clip = true
+                        } else {
+                            scaleX = 1f
+                            scaleY = 1f
+                            compositingStrategy = CompositingStrategy.Auto
+                            shape = RectangleShape
+                            clip = false
+                        }
+                        val r = if (state.glass.on) 0f else DRAWER_BLUR * d * q
                         renderEffect = if (r > 0.3f && Build.VERSION.SDK_INT >= 31) {
                             val px = r * density
                             BlurEffect(px, px)

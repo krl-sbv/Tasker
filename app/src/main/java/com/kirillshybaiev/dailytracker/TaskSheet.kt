@@ -465,7 +465,7 @@ fun TaskSheet(
     CompositionLocalProvider(
         LocalCardColor provides (if (sheetDark) cs.surfaceContainerHigh else cs.surface), LocalAmbient provides null
     ) {
-        InSheet(motion, sheetColor, sheetShape, back = !editDesc, onDismiss = { autosave(); closeThen(onDismiss) }) {
+        InSheet(motion, sheetColor, sheetShape, back = !editDesc, onDismiss = { closeThen { autosave(); onDismiss() } }) {
             val dens = LocalDensity.current
             val handlePx = with(dens) { 16.dp.roundToPx() }
             val statusTop = WindowInsets.statusBars.getTop(dens)
