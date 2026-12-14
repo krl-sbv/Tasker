@@ -89,7 +89,7 @@ class UiTest {
             )
         }
         rule.onNodeWithText("Add").assertIsNotEnabled()
-        rule.onNode(hasSetTextAction()).performTextInput("Plan tomorrow")
+        rule.onAllNodes(hasSetTextAction())[0].performTextInput("Plan tomorrow")
         rule.onNodeWithText("Add").assertIsEnabled().performClick()
         rule.waitUntil(3000) { saved != null }
         assertNotNull(saved)
