@@ -1133,7 +1133,7 @@ fun CalendarPage(
                         Column(Modifier.weight(1f)) {
                             SwapText(dayTitle(selected, today), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             val holiday = holidays[selected]
-                            SwapText(holiday ?: tx("Tasks for this day"), fontSize = 13.sp, color = cs.onSurfaceVariant)
+                            SwapText(holiday ?: "", fontSize = 13.sp, color = cs.onSurfaceVariant)
                         }
                     }
                     AnimatedContent(

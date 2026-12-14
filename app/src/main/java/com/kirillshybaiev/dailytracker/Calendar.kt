@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -23,6 +24,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -1196,15 +1199,35 @@ private fun TimelinePage(
             }
         }
         if (allDay.any { it.isNotEmpty() }) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+            val haptics = rememberHaptics()
+            var expanded by remember(dates) { mutableStateOf(false) }
+            val crowded = allDay.any { it.size > 3 }
+            val toggle = { haptics.tick(); expanded = !expanded }
+            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp).animateContentSize(fluidSize(0.32f, 0.2f))) {
                 allDay.forEach { items ->
                     Column(Modifier.weight(1f).padding(horizontal = 1.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val shown = if (items.size > 3) items.take(2) else items
+                        val folded = items.size > 3 && !expanded
+                        val shown = if (folded) items.take(2) else items
                         shown.forEach { AllDayChip(it, onOpen) }
-                        if (items.size > 3) {
-                            Text("+${items.size - 2}", fontSize = 11.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
+                        if (folded) {
+                            Box(
+                                Modifier.fillMaxWidth().springClick(RoundedCornerShape(6.dp), 0.94f, onClick = toggle)
+                                    .background(cs.onSurfaceVariant.copy(alpha = 0.12f)).padding(vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+${items.size - 2}", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant)
+                            }
                         }
                     }
+                }
+            }
+            if (crowded && expanded) {
+                Box(
+                    Modifier.fillMaxWidth().padding(bottom = 4.dp).height(24.dp)
+                        .springClick(RoundedCornerShape(6.dp), 0.94f, onClick = toggle),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.KeyboardArrowUp, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
                 }
             }
         }

@@ -1043,7 +1043,7 @@ fun glassLive(): Boolean = LocalGlass.current.on && LocalBackdrop.current != nul
 @Composable
 fun GlassPicker(g: Glass, onPick: (Glass) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    SettingRow(tx("Glass"), tx("Menus, sheets and buttons look like glass"), onClick = { open = true }) {
+    SettingRow(tx("Glass"), "", onClick = { open = true }) {
         Box {
             Value(if (g.osName == GLASS_OFF || g.osName == GLASS_CUSTOM) tx(g.osName) else g.osName, down = true)
             SMenu(open, { open = false }) {

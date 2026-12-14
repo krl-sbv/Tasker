@@ -264,4 +264,87 @@ class LogicTest {
         assertEquals("Aim for 80%", Lang.fill("en", "Aim for {1}", "80%"))
         assertEquals("“{2}” x", Lang.fill("en", "“{1}” {2}", "{2}", "x"))
     }
+
+    private fun done(id: String, d: LocalDate = today) = DoneRecord(id, "Task $id", d, true)
+
+    @Test
+    fun editsAndDeletesGetMarks() {
+        val a = state(daily("a"), daily("b"))
+        val edited = stamped(a, a.copy(tasks = listOf(daily("a").copy(title = "New"))), now = 5L)
+        assertEquals(5L, edited.marks["t:a"])
+        assertEquals(5L, edited.marks["t:b"])
+        assertTrue("b" in edited.gone)
+        val ticked = stamped(edited, edited.copy(history = listOf(done("a"))), now = 6L)
+        assertEquals(6L, ticked.marks["d:a|$today"])
+    }
+
+    @Test
+    fun newerEditWinsAndDeletesSpread() {
+        val base = state(daily("a"), daily("b"))
+        val mine = stamped(base, base.copy(tasks = listOf(daily("a").copy(title = "Mine"), daily("b"))), now = 10L)
+        val theirs = stamped(base, base.copy(tasks = listOf(daily("a").copy(title = "Theirs"))), now = 20L)
+        val merged = mergeStates(mine, theirs)
+        assertEquals(listOf("a"), merged.tasks.map { it.id })
+        assertEquals("Theirs", merged.tasks.single().title)
+        assertTrue("b" in merged.gone)
+        val back = mergeStates(theirs, mine)
+        assertEquals("Theirs", back.tasks.single().title)
+    }
+
+    @Test
+    fun untickSpreadsAndOldDataIsKept() {
+        val base = state(daily("a")).copy(history = listOf(done("a")))
+        val unticked = stamped(base, base.copy(history = emptyList()), now = 30L)
+        assertTrue(mergeStates(base, unticked).history.isEmpty())
+        assertTrue(mergeStates(unticked, base).history.isEmpty())
+        val other = state(daily("z")).copy(history = listOf(done("z")))
+        val both = mergeStates(base, other)
+        assertEquals(setOf("a", "z"), both.tasks.map { it.id }.toSet())
+        assertEquals(2, both.history.size)
+    }
+
+    @Test
+    fun syncFileRoundTripsAndLeavesGoogleEventsOut() {
+        val g = daily("g1", calendar = "gcal:7")
+        val s = stamped(state(daily("a")), state(daily("a"), g), now = 3L)
+        val back = Store.parse(syncPayload(s))
+        assertNotNull(back)
+        assertEquals(listOf("a"), back!!.tasks.map { it.id })
+        assertEquals(s.marks - "t:g1", back.marks - "t:g1")
+        assertTrue(sameData(back, back))
+    }
+
+    @Test
+    fun repeatRulesRoundTrip() {
+        val start = LocalDate.of(2026, 12, 14)
+        listOf(
+            Rule(true, 1, 0b10101), Rule(true, 3), Rule(true, 2, unit = 1), Rule(true, 1, unit = 2)
+        ).forEach { r ->
+            val t = Task("x", "x", repeating = true, date = start, interval = r.interval, weekdays = r.weekdays, unit = r.unit)
+            assertEquals(r, parseRule(t.rrule(), start))
+        }
+        assertEquals(Rule(true, 1, 1 shl 0), parseRule("FREQ=WEEKLY", start))
+        assertEquals(Rule(true, 14), parseRule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO", start))
+        assertEquals(Rule(false), parseRule("FREQ=HOURLY", start))
+        assertNull(Task("x", "x", repeating = false, date = start).rrule())
+    }
+
+    @Test
+    fun googleEventsBecomeTasks() {
+        val zone = java.time.ZoneId.of("Europe/Warsaw")
+        val start = LocalDate.of(2026, 12, 14).atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+        val timed = GEvent(5, 7, "Meet", "", "Room", start, start + 45 * 60_000L, null, false, null).toTask(null, zone)
+        assertEquals("g5", timed.id)
+        assertEquals("gcal:7", timed.calendar)
+        assertEquals(java.time.LocalTime.of(10, 45), timed.endTime)
+        assertEquals(Kind.EVENT, timed.kind)
+        val day = LocalDate.of(2026, 12, 24).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val allDay = GEvent(6, 7, "Trip", "", "", day, null, "P2D", true, "FREQ=YEARLY").toTask(null, zone)
+        assertNull(allDay.time)
+        assertEquals(1, allDay.spanDays)
+        assertEquals(LocalDate.of(2026, 12, 24), allDay.date)
+        assertEquals(2, allDay.unit)
+        assertEquals(3_600_000L + 90_000L, parseDuration("PT1H1M30S"))
+        assertEquals("pl/x", githubRepo("https://github.com/pl/x.git"))
+    }
 }

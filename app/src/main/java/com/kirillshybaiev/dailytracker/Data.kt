@@ -154,6 +154,16 @@ private const val GLASS_PRESETS_VERSION = 3
 
 data class DoneRecord(val taskId: String, val title: String, val date: LocalDate, val repeating: Boolean)
 
+data class SyncSettings(
+    val mode: Int = SYNC_OFF, val repo: String = "", val url: String = "", val user: String = "", val token: String = "",
+    val gcal: List<Long> = emptyList(), val last: Long = 0L, val error: String = ""
+)
+
+const val SYNC_OFF = 0
+const val SYNC_DRIVE = 1
+const val SYNC_GITHUB = 2
+const val SYNC_GIT = 3
+
 data class AppState(
     val tasks: List<Task> = emptyList(),
     val history: List<DoneRecord> = emptyList(),
@@ -175,9 +185,13 @@ data class AppState(
     val seenInsightsSwipe: Boolean = false,
     val pfpVersion: Long = 0L,
     val calView: Int = 30,
-    val accent: Int = 0,
+    val accent: Int = 1,
     val calendars: List<CalendarInfo> = BUILT_IN_CALENDARS,
-    val glass: Glass = Glass()
+    val glass: Glass = Glass(),
+    val marks: Map<String, Long> = emptyMap(),
+    val gone: Set<String> = emptySet(),
+    val links: Map<String, String> = emptyMap(),
+    val sync: SyncSettings = SyncSettings()
 ) {
     private val doneKeys: Set<String> by lazy { history.map { "${it.taskId}|${it.date}" }.toSet() }
     fun isDone(task: Task, date: LocalDate) = "${task.id}|$date" in doneKeys
@@ -436,15 +450,16 @@ object Store {
         return _flow.value
     }
 
-    fun update(ctx: Context, f: (AppState) -> AppState): AppState {
+    fun update(ctx: Context, raw: Boolean = false, f: (AppState) -> AppState): AppState {
         val app = ctx.applicationContext
         init(app)
         synchronized(lock) {
             val current = _flow.value
-            val next = f(current)
+            val next = f(current).let { if (raw) it else stamped(current, it) }
             if (next != current) {
                 _flow.value = next
                 persist(app)
+                if (!raw && next.marks !== current.marks && (next.sync.mode != SYNC_OFF || next.sync.gcal.isNotEmpty())) Sync.changed(app)
             }
             return next
         }
@@ -583,6 +598,15 @@ object Store {
             root.put("hintSeen", s.hintSeen)
             root.put("seenMainSwipe", s.seenMainSwipe)
             root.put("seenInsightsSwipe", s.seenInsightsSwipe)
+            root.put("links", JSONObject(s.links))
+            root.put("sync", JSONObject().apply {
+                put("mode", s.sync.mode); put("repo", s.sync.repo); put("url", s.sync.url); put("user", s.sync.user)
+                put("token", s.sync.token); put("gcal", JSONArray(s.sync.gcal)); put("last", s.sync.last); put("error", s.sync.error)
+            })
+        }
+        if (!export || !settings) {
+            root.put("marks", JSONObject(s.marks))
+            root.put("gone", JSONArray(s.gone.toList()))
         }
         root.put("tasks", JSONArray().also { arr ->
             s.tasks.forEach { t ->
@@ -694,9 +718,20 @@ object Store {
                 seenInsightsSwipe = root.optBoolean("seenInsightsSwipe", false),
                 pfpVersion = root.optLong("pfp", 0L),
                 calView = root.optInt("calView", 30).takeIf { it in setOf(0, 1, 3, 7, 30) } ?: 30,
-                accent = root.optInt("accent", 0).coerceIn(0, ACCENT_COUNT - 1),
+                accent = root.optInt("accent", 1).coerceIn(0, ACCENT_COUNT - 1),
                 calendars = parseCalendars(root.optJSONArray("calendars")),
-                glass = parseGlass(root.optJSONObject("glass"))
+                glass = parseGlass(root.optJSONObject("glass")),
+                marks = root.optJSONObject("marks")?.let { m -> m.keys().asSequence().associateWith { m.optLong(it) } } ?: emptyMap(),
+                gone = root.optJSONArray("gone")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet(),
+                links = root.optJSONObject("links")?.let { m -> m.keys().asSequence().associateWith { m.optString(it) } } ?: emptyMap(),
+                sync = root.optJSONObject("sync")?.let { o ->
+                    SyncSettings(
+                        o.optInt("mode", SYNC_OFF).coerceIn(SYNC_OFF, SYNC_GIT), o.optString("repo"), o.optString("url"),
+                        o.optString("user"), o.optString("token"),
+                        o.optJSONArray("gcal")?.let { a -> (0 until a.length()).map { a.optLong(it) } } ?: emptyList(),
+                        o.optLong("last"), o.optString("error")
+                    )
+                } ?: SyncSettings()
             )
         } catch (e: Exception) {
             null
@@ -1148,7 +1183,7 @@ class TrackerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun mutate(f: (AppState) -> AppState): AppState {
-        val s = Store.update(ctx, f)
+        val s = Store.update(ctx, f = f)
         if (!refreshPending.getAndSet(true)) {
             bg.execute {
                 refreshPending.set(false)

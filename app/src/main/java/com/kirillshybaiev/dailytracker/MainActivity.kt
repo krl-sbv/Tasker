@@ -174,6 +174,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumes.value += 1
+        val sync = vm.state.value.sync
+        if (sync.mode != SYNC_OFF || sync.gcal.isNotEmpty()) {
+            Sync.watch(this)
+            Sync.request(this, 300L)
+        }
     }
 
     private fun preferHighRefreshRate() {

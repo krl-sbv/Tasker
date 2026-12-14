@@ -909,7 +909,7 @@ fun SettingsPage(
                 Spacer(Modifier.height(10.dp))
                 AccentPicker(state.accent) { vm.setAccent(it) }
             }
-            SettingRow(tx("Animations"), tx("Springy, fluid motion")) {
+            SettingRow(tx("Animations"), "") {
                 SSwitch(checked = state.springy, onCheckedChange = { vm.setSpringy(it) })
             }
             GlassPicker(state.glass) { vm.setGlass(it) }
@@ -917,13 +917,13 @@ fun SettingsPage(
 
         GroupLabel(tx("Language & holidays"))
         CardGroup {
-            SettingRow(tx("Language"), tx("Language of the app"), onClick = onLanguage) {
+            SettingRow(tx("Language"), "", onClick = onLanguage) {
                 Value(if (state.language.isEmpty()) tx("Device") + " · " + Lang.nativeName(langCode) else Lang.nativeName(langCode))
             }
-            SettingRow(tx("Holidays"), tx("Country of the public holidays"), onClick = onHolidays) {
+            SettingRow(tx("Holidays"), "", onClick = onHolidays) {
                 Value(if (state.country == "AUTO") tx("Automatic") else Holidays.countryName(state.country))
             }
-            SettingRow(tx("Show holidays"), tx("Mark them in the calendar")) {
+            SettingRow(tx("Show holidays"), "") {
                 SSwitch(checked = state.showHolidays, onCheckedChange = { vm.setShowHolidays(it) })
             }
         }
@@ -931,9 +931,9 @@ fun SettingsPage(
         GroupLabel(tx("Tasks"))
         CardGroup {
             SettingRow(
-                tx("Repeating tasks"), "${state.tasks.count { it.repeating && it.isTask }} · ${tx("Review and fix schedules")}",
+                tx("Repeating tasks"), "",
                 onClick = onRepeating
-            ) { Value("") }
+            ) { Value("${state.tasks.count { it.repeating && it.isTask }}") }
         }
 
         GroupLabel(tx("Notifications"))
@@ -951,20 +951,18 @@ fun SettingsPage(
             SettingRow(tx("Evening nudge"), tx("A reminder at 19:00–20:00 if tasks are left")) {
                 SSwitch(checked = state.nudgeOn, onCheckedChange = { vm.setNudge(it) })
             }
-            SettingRow(tx("Weekly review"), tx("A short summary every week")) {
+            SettingRow(tx("Weekly review"), "") {
                 SSwitch(checked = state.reviewOn, onCheckedChange = { vm.setReview(it) })
             }
         }
 
         GroupLabel(tx("Calendar"))
         CardGroup {
-            SettingRow(tx("Calendars"), tx("Show, hide, add, remove and back up"), onClick = onCalendars) {
+            SettingRow(tx("Calendars"), "", onClick = onCalendars) {
                 Value("${state.calendars.count { it.visible }} / ${state.calendars.size}")
             }
             Column(Modifier.padding(16.dp)) {
                 Text(tx("Week starts on"), fontSize = 16.sp)
-                Spacer(Modifier.height(2.dp))
-                Text(tx("First day in calendar and charts"), fontSize = 13.sp, color = cs.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 Segmented(
                     DayOfWeek.values().map { it.getDisplayName(JTextStyle.SHORT, Locale.getDefault()).trimEnd('.') },
@@ -973,10 +971,12 @@ fun SettingsPage(
             }
         }
 
+        SyncGroup(state)
+
         GroupLabel(tx("Data"))
         CardGroup {
-            SettingRow(tx("Import"), tx("Add tasks from a backup file"), onClick = onImport) { Value("") }
-            SettingRow(tx("Export"), tx("Save tasks, history and settings"), onClick = onExport) { Value("") }
+            SettingRow(tx("Import"), "", onClick = onImport) { Value("") }
+            SettingRow(tx("Export"), "", onClick = onExport) { Value("") }
         }
         Spacer(Modifier.height(12.dp))
         Card(onClick = { confirmReset = true }) {
