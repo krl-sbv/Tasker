@@ -22,6 +22,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -1203,6 +1206,29 @@ private fun TimelinePage(
             var expanded by remember(dates) { mutableStateOf(false) }
             val crowded = allDay.any { it.size > 3 }
             val toggle = { haptics.tick(); expanded = !expanded }
+            val pullScope = rememberCoroutineScope()
+            val pull = remember { Animatable(0f) }
+            val pullAt = with(LocalDensity.current) { 36.dp.toPx() }
+            var pulled by remember { mutableStateOf(false) }
+            val pullState = rememberDraggableState { dy ->
+                if (pulled) return@rememberDraggableState
+                val next = if (expanded) (pull.value + dy).coerceAtMost(0f) else (pull.value + dy).coerceAtLeast(0f)
+                pullScope.launch { pull.snapTo(next) }
+                if (kotlin.math.abs(next) > pullAt) { pulled = true; toggle() }
+            }
+            Column(
+                Modifier.fillMaxWidth()
+                    .draggable(
+                        pullState, Orientation.Vertical, enabled = crowded,
+                        onDragStarted = { pulled = false },
+                        onDragStopped = { v ->
+                            if (!pulled && (if (expanded) v < -900f else v > 900f)) toggle()
+                            pulled = false
+                            pull.animateTo(0f, spring(0.7f, 700f))
+                        }
+                    )
+                    .graphicsLayer { translationY = pull.value * 0.35f }
+            ) {
             Row(Modifier.fillMaxWidth().padding(bottom = 4.dp).animateContentSize(fluidSize(0.32f, 0.2f))) {
                 allDay.forEach { items ->
                     Column(Modifier.weight(1f).padding(horizontal = 1.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1229,6 +1255,7 @@ private fun TimelinePage(
                 ) {
                     Icon(Icons.Default.KeyboardArrowUp, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
                 }
+            }
             }
         }
         HorizontalDivider(color = cs.onSurface.copy(alpha = if (isDarkUi()) 0.14f else 0.1f))
