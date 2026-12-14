@@ -127,5 +127,9 @@ app/src/main/assets/
   holidays/            per-country holiday files
 app/src/test/          unit tests
 app/src/androidTest/   UI tests (run on a phone: ./gradlew connectedDebugAndroidTest)
-screenshots/       images for this README
+screenshots/           images for this README
 ```
+
+### License
+
+[MIT](LICENSE): free to use, change, share and sell, in any way. Keep the license notice.
