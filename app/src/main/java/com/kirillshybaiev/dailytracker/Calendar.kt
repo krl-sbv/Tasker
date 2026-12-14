@@ -418,8 +418,19 @@ fun KindChips(kind: Kind, onKind: (Kind) -> Unit, modifier: Modifier = Modifier)
     val lift by animateFloatAsState(if (held) 1f else 0f, fluid(0.3f, 0.28f), label = "kindLift")
     val current by rememberUpdatedState(kind)
     val choose by rememberUpdatedState(onKind)
+    var rowW by remember { mutableIntStateOf(0) }
+    val measurer = rememberTextMeasurer()
+    val dens = LocalDensity.current
+    val labels = kinds.map { kindLabel(it) }
+    val fit = remember(labels, rowW) {
+        if (rowW == 0) 1f else with(dens) {
+            val chrome = 50.dp.toPx() * kinds.size + 8.dp.toPx() * (kinds.size - 1)
+            val text = labels.sumOf { measurer.measure(it, TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium)).size.width }
+            ((rowW - chrome) / text).coerceIn(0.7f, 1f)
+        }
+    }
     Row(
-        modifier.slideSelect(
+        modifier.fillMaxWidth().onSizeChanged { rowW = it.width }.slideSelect(
             Unit, onHold = { held = it; if (it) haptics.lift() },
             onMove = { x ->
                 val i = spots.entries.minByOrNull { (_, s) -> abs((s.first + s.second) / 2f - x) }?.key
@@ -449,7 +460,7 @@ fun KindChips(kind: Kind, onKind: (Kind) -> Unit, modifier: Modifier = Modifier)
             ) {
                 Box(Modifier.iconPop(on, 0.7f, if (k == Kind.BIRTHDAY) -14f else 10f)) { LineIcon(kindIcon(k), 16.dp, fg) }
                 Spacer(Modifier.width(6.dp))
-                Text(kindLabel(k), color = fg, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text(labels[i], color = fg, fontWeight = FontWeight.Medium, fontSize = 14.sp * fit, maxLines = 1, softWrap = false)
             }
         }
     }

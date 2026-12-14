@@ -800,7 +800,8 @@ private fun BackupSyncDialog(state: AppState, onDrive: () -> Unit, onClose: () -
                 }
             }
             if (mode != SYNC_OFF) {
-                val status = syncStatus(cfg.copy(mode = mode))
+                val same = mode == cfg.mode
+                val status = syncStatus(cfg.copy(mode = mode, error = if (same) cfg.error else "", last = if (same) cfg.last else 0L))
                 val detail = if (cfg.error.isNotEmpty() && !running && mode == cfg.mode) cfg.error else ""
                 Text(
                     listOf(status, detail).filter { it.isNotEmpty() }.joinToString("\n"), fontSize = 13.sp, color = if (detail.isNotEmpty()) RED else cs.onSurfaceVariant,

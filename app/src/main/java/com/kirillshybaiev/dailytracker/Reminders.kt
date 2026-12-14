@@ -38,8 +38,9 @@ object Reminders {
 
     fun ensureChannels(c: Context) {
         val nm = c.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Task reminders", NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_SUMMARY, "Evening nudge & weekly review", NotificationManager.IMPORTANCE_DEFAULT))
+        val lang = Lang.resolve(Store.get(c).language)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, Lang.tr(lang, "Task reminders"), NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_SUMMARY, Lang.tr(lang, "Evening nudge & weekly review"), NotificationManager.IMPORTANCE_DEFAULT))
         nm.cancel(LIVE_ID)
         nm.deleteNotificationChannel(CHANNEL_LIVE)
     }
@@ -154,14 +155,14 @@ object Reminders {
         val lang = Lang.resolve(Store.get(c).language)
         val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val snooze = Notification.Action.Builder(
-            Icon.createWithResource(c, R.drawable.ic_stat_snooze), "Snooze 10 min",
+            Icon.createWithResource(c, R.drawable.ic_stat_snooze), Lang.tr(lang, "Snooze 10 min"),
             pending(c, ACTION_SNOOZE, task.id, task.id, occ = occ)
         ).build()
         val day = if (occ == LocalDate.now()) Lang.tr(lang, "Today")
             else "${occ.dayOfWeek.getDisplayName(JTextStyle.SHORT, Locale.getDefault())} ${occ.dayOfMonth} " +
                 occ.month.getDisplayName(JTextStyle.SHORT, Locale.getDefault())
         val text = when (task.kind) {
-            Kind.TASK -> task.description.ifBlank { if (task.repeating) "Repeating task – not done yet" else "Task reminder" }
+            Kind.TASK -> task.description.ifBlank { Lang.tr(lang, if (task.repeating) "Repeating task – not done yet" else "Task reminder") }
             Kind.EVENT -> listOfNotNull(day, task.timeRange() ?: Lang.tr(lang, "All day"), task.location.ifBlank { null })
                 .joinToString(" · ")
             Kind.BIRTHDAY -> {
@@ -178,7 +179,7 @@ object Reminders {
         if (task.isTask) {
             b.addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(c, R.drawable.ic_stat_check), "Done",
+                    Icon.createWithResource(c, R.drawable.ic_stat_check), Lang.tr(lang, "Done"),
                     pending(c, ACTION_DONE, task.id, task.id, occ = occ)
                 ).build()
             )
@@ -208,23 +209,24 @@ object Reminders {
         val left = s.tasksOn(today).filter { !s.isDone(it, today) }
         if (left.isEmpty()) return null
         val names = left.take(3).joinToString(", ") { it.title } + if (left.size > 3) "…" else ""
-        return "${left.size} ${if (left.size == 1) "task" else "tasks"} left today: $names"
+        return Lang.fill(Lang.resolve(s.language), "Left today ({1}): {2}", "${left.size}", names)
     }
 
     internal fun reviewText(s: AppState, today: LocalDate): String? {
         val start = weekStart(today, s.weekStartDay)
         val rate = s.rateBetween(start, today) ?: return null
         val last = s.rateBetween(start.minusDays(7), start.minusDays(1))
+        val lang = Lang.resolve(s.language)
         val pct = (rate * 100).roundToInt()
         val trend = last?.let {
             val d = ((rate - it) * 100).roundToInt()
-            when {
-                d >= 3 -> " That's up $d points from last week."
-                d <= -3 -> " That's down ${-d} points from last week."
-                else -> " About the same as last week."
+            " " + when {
+                d >= 3 -> Lang.fill(lang, "That's up {1} points from last week.", "$d")
+                d <= -3 -> Lang.fill(lang, "That's down {1} points from last week.", "${-d}")
+                else -> Lang.tr(lang, "About the same as last week.")
             }
         } ?: ""
-        return "You finished $pct% of your tasks this week.$trend"
+        return Lang.fill(lang, "You finished {1} of your tasks this week.", "$pct%") + trend
     }
 }
 
@@ -259,12 +261,12 @@ class ReminderReceiver : BroadcastReceiver() {
             }
             Reminders.ACTION_NUDGE -> {
                 val s = Store.get(c)
-                Reminders.nudgeText(s, today)?.let { Reminders.notifySummary(c, 9001, "Evening check-in", it) }
+                Reminders.nudgeText(s, today)?.let { Reminders.notifySummary(c, 9001, Lang.tr(Lang.resolve(s.language), "Evening check-in"), it) }
                 Reminders.scheduleNudge(c, s)
             }
             Reminders.ACTION_REVIEW -> {
                 val s = Store.get(c)
-                Reminders.reviewText(s, today)?.let { Reminders.notifySummary(c, 9002, "Your week in review", it) }
+                Reminders.reviewText(s, today)?.let { Reminders.notifySummary(c, 9002, Lang.tr(Lang.resolve(s.language), "Your week in review"), it) }
                 Reminders.scheduleReview(c, s)
             }
         }

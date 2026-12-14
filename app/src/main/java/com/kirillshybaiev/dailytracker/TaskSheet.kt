@@ -560,15 +560,13 @@ fun TaskSheet(
                             }
                         }
                         Column(Modifier.fillMaxWidth().padding(start = 50.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                 PickText(fmtLong(date), { pickDate(date) { setStart(it, time) } }, Modifier.weight(1f, fill = false))
-                                Spacer(Modifier.weight(1f))
                                 AnimatedVisibility(!allDay, enter = chipIn, exit = chipOut) { PickText("$time", { pickTime(time) { setStart(date, it) } }) }
                             }
                             AnimatedVisibility(kind == Kind.EVENT, enter = rowIn, exit = rowOut) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                     PickText(fmtLong(endDate), { pickDate(endDate, date) { setEnd(it, endTime) } }, Modifier.weight(1f, fill = false))
-                                    Spacer(Modifier.weight(1f))
                                     AnimatedVisibility(!allDay, enter = chipIn, exit = chipOut) { PickText("$endTime", { pickTime(endTime) { setEnd(endDate, it) } }) }
                                 }
                             }

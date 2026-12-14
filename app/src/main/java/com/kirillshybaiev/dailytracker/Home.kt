@@ -278,7 +278,7 @@ fun OverdueHeader(count: Int, expanded: Boolean, onClick: () -> Unit, modifier: 
     ) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(RED))
         Spacer(Modifier.width(12.dp))
-        Text("$count overdue", color = RED, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(Lang.fill(LocalLang.current, "{1} overdue", "$count"), color = RED, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         Chevron(Modifier.graphicsLayer { rotationZ = rot }, color = RED.copy(alpha = 0.8f))
     }
 }
