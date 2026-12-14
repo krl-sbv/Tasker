@@ -85,10 +85,20 @@ Google only lets apps use Drive after they are registered. This is free.
 
 Download the APK from [Releases](../../releases) and open it on your phone (Android 8.0 or newer). You may need to allow installing apps from unknown sources.
 
+**Updating from 0.4.6 or older:** 0.5.2 is signed with a new key, so it can't install over the old app. In the old app go to Settings → Export, uninstall it, install 0.5.2, then Settings → Import.
+
 ### Build
 
 1. Open the project in Android Studio and let Gradle sync.
 2. **Build → Generate App Bundles or APKs → Generate APKs**. The APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+3. For a signed release, put a `keystore.properties` file in the project folder (it is ignored by Git):
+   ```
+   storeFile=C:/path/to/your-key.jks
+   storePassword=...
+   keyAlias=...
+   keyPassword=...
+   ```
+   then run `./gradlew assembleRelease`. The APK is at `app/build/outputs/apk/release/app-release.apk`.
 
 Tech: Kotlin, Jetpack Compose, Material 3, Gradle 9.4 (Kotlin DSL), min SDK 26. Package `com.kirillshybaiev.dailytracker`.
 
@@ -96,17 +106,26 @@ Tech: Kotlin, Jetpack Compose, Material 3, Gradle 9.4 (Kotlin DSL), min SDK 26. 
 
 ```
 app/src/main/java/com/kirillshybaiev/dailytracker/
-  Data.kt          models, storage, translations, holidays, reminders, widgets
-  Sync.kt          Google Calendar link, Drive / GitHub / Git backup and the merge rules
-  Ui.kt            theme, shared components, animations
-  Glass.kt         glass effect and shaders
-  Home.kt          Today screen, month view, task editor
-  Calendar.kt      Schedule, Day, 3 days and Week views
-  Pages.kt         insights, settings, calendars, language and holiday screens
-  MainActivity.kt  entry point, navigation, side menu
+  MainActivity.kt      entry point, navigation, side menu
+  Data.kt              models and repeat rules
+  Store.kt             saving, import and export
+  TrackerViewModel.kt  app state and actions
+  Reminders.kt         notifications and alarms
+  Widgets.kt           home screen widgets
+  Strings.kt           translations, quotes, holidays
+  Sync.kt              Google Calendar link, Drive / GitHub / Git backup and the merge rules
+  Home.kt              Today screen
+  TaskSheet.kt         task editor
+  CalendarScreen.kt    month view
+  Calendar.kt          Schedule, Day, 3 days and Week views
+  SwipeRow.kt, TaskActions.kt, Pickers.kt, Onboarding.kt, RepeatingScreen.kt
+  Pages.kt             insights, settings, calendars, language and holiday screens
+  Ui.kt                theme, shared components, animations
+  Glass.kt             glass effect and shaders
 app/src/main/assets/
-  translations.tsv UI translations
-  holidays/        per-country holiday files
-app/src/test/      unit tests
+  translations.tsv     UI translations
+  holidays/            per-country holiday files
+app/src/test/          unit tests
+app/src/androidTest/   UI tests (run on a phone: ./gradlew connectedDebugAndroidTest)
 screenshots/       images for this README
 ```
